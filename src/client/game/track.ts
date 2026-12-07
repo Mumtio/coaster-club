@@ -220,64 +220,123 @@ export function buildTileMesh(ch: Challenge, t: TileTrace, mat?: THREE.Material)
     g.add(mesh);
     return mesh;
   };
-  add(tube(left, 0.045), M.rail);
-  add(tube(right, 0.045), M.rail);
+  add(tube(left, 0.042), M.rail);
+  add(tube(right, 0.042), M.rail);
   add(tube(spine, 0.075), M.spine);
 
-  // Ties along the curve.
+  // Welded cross-ties: a flat bar under both rails, with two struts down to the
+  // spine, so the rails visibly hang off the box spine like real steel track.
   const ties: THREE.BufferGeometry[] = [];
-  const tieGeo = new THREE.BoxGeometry(GAUGE * 2 + 0.12, 0.05, 0.07);
+  const struts: THREE.BufferGeometry[] = [];
+  const fins: THREE.BufferGeometry[] = [];
+  const tieGeo = new THREE.BoxGeometry(GAUGE * 2 + 0.07, 0.028, 0.045);
+  const strutLen = Math.hypot(GAUGE * 0.8, 0.1);
+  const strutGeo = new THREE.BoxGeometry(0.024, strutLen, 0.03);
+  const strutAng = Math.atan2(GAUGE * 0.8, 0.1);
   let acc = 0;
   for (let i = 1; i < pts.length; i++) {
     acc += pts[i]!.distanceTo(pts[i - 1]!);
-    if (acc < 0.24 && i !== pts.length - 1) continue;
+    if (acc < 0.2 && i !== pts.length - 1) continue;
     acc = 0;
     const T = tangents[i]!;
     const U = ups[i]!;
     const B = new THREE.Vector3().crossVectors(T, U).normalize();
     const m4 = new THREE.Matrix4().makeBasis(B, U, T.clone().negate());
-    m4.setPosition(pts[i]!.clone().addScaledVector(U, -0.07));
+    m4.setPosition(pts[i]!.clone().addScaledVector(U, -0.05));
     ties.push(tieGeo.clone().applyMatrix4(m4));
-    // Brake fins / chain links ride on the ties.
-    if (t.type === 'brake') {
-      const fin = new THREE.BoxGeometry(0.05, 0.09, 0.14).applyMatrix4(m4.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.06, 0)));
-      add(fin, M.brake, false);
+    for (const side of [-1, 1]) {
+      const local = new THREE.Matrix4()
+        .makeTranslation(side * GAUGE * 0.42, -0.05, 0)
+        .multiply(new THREE.Matrix4().makeRotationZ(side * strutAng));
+      struts.push(strutGeo.clone().applyMatrix4(m4.clone().multiply(local)));
     }
+    // Brake fins / chain links ride on the ties.
+    if (t.type === 'brake') fins.push(new THREE.BoxGeometry(0.05, 0.09, 0.14).applyMatrix4(m4.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.06, 0))));
   }
   if (ties.length) add(mergeGeometries(ties)!, M.tie);
+  if (struts.length) add(mergeGeometries(struts)!, M.spine);
+  if (fins.length) add(mergeGeometries(fins)!, M.brake, false);
   if (t.type === 'lift') {
     const chain = spine.map((p, i) => p.clone().addScaledVector(ups[i]!, 0.12));
     add(tube(chain, 0.03), M.chain, false);
   }
 
-  // Supports down to the ground (skip the loop's interior).
+  // Supports down to the ground (skip the loop's interior): flanged steel
+  // columns on base plates and concrete piers, cross-braced when tall.
   const kind = cellKind(ch, t.x, t.y);
-  const ground = kind === 'hill' ? HILL : kind === 'water' || kind === 'bridge' ? -0.1 : 0;
+  const ground = kind === 'hill' ? HILL : kind === 'chasm' ? -3.3 : kind === 'water' || kind === 'bridge' ? -0.1 : 0;
+  const steel: THREE.BufferGeometry[] = [];
+  const concrete: THREE.BufferGeometry[] = [];
+  const pier = (x: number, z: number) => {
+    concrete.push(new THREE.CylinderGeometry(0.1, 0.13, 0.14, 12).translate(x, ground + 0.05, z));
+    steel.push(new THREE.BoxGeometry(0.15, 0.02, 0.15).translate(x, ground + 0.13, z));
+  };
+  const column = (x: number, z: number, y0: number, y1: number, r0: number, r1: number) => {
+    steel.push(new THREE.CylinderGeometry(r1, r0, y1 - y0, 10).translate(x, (y0 + y1) / 2, z));
+  };
   const supportAt = (i: number) => {
     const p = spine[i]!;
     const top = p.y - 0.05;
-    const h = top - ground;
-    if (h < 0.12) return;
-    const col = new THREE.CylinderGeometry(0.045, 0.06, h, 10).translate(p.x, ground + h / 2, p.z);
-    add(col, M.support);
-    add(new THREE.CylinderGeometry(0.075, 0.075, 0.035, 10).translate(p.x, top - 0.02, p.z), M.support, false);
-    const foot = new THREE.BoxGeometry(0.26, 0.12, 0.26).translate(p.x, ground + 0.05, p.z);
-    add(foot, M.footing);
+    const base = ground + 0.13;
+    const h = top - base;
+    if (h < 0.06) return;
+    // Saddle under the spine.
+    steel.push(new THREE.CylinderGeometry(0.075, 0.06, 0.04, 10).translate(p.x, top - 0.01, p.z));
+    if (h < 0.7) {
+      column(p.x, p.z, base, top, 0.055, 0.045);
+      pier(p.x, p.z);
+      return;
+    }
+    // Tall: two raked legs across the track, joined by horizontal and X braces.
+    const T = tangents[i]!;
+    const side = new THREE.Vector3(-T.z, 0, T.x).normalize();
+    const spread = Math.min(0.3, 0.12 + h * 0.08);
+    const feet = [-1, 1].map((k) => p.clone().addScaledVector(side, k * spread));
+    for (const f of feet) {
+      const leg = new THREE.Vector3(p.x - f.x, top - base, p.z - f.z);
+      const len = leg.length();
+      const g2 = new THREE.CylinderGeometry(0.035, 0.045, len, 8);
+      g2.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), leg.clone().normalize()));
+      g2.translate((f.x + p.x) / 2, (base + top) / 2, (f.z + p.z) / 2);
+      steel.push(g2);
+      pier(f.x, f.z);
+    }
+    const levels = Math.max(1, Math.floor(h / 0.55));
+    for (let k = 1; k <= levels; k++) {
+      const y = base + (h * k) / (levels + 1);
+      const w = spread * (1 - (y - base) / h) * 2;
+      const bar = new THREE.CylinderGeometry(0.016, 0.016, w, 6).rotateZ(Math.PI / 2);
+      bar.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), side));
+      steel.push(bar.translate(p.x, y, p.z));
+    }
   };
   if (t.type === 'loop') {
     supportAt(0);
     supportAt(pts.length - 1);
     // Loop crown brace
+    // Crown brace: two raked legs straddling the track below, so the train
+    // passes between them instead of through a centre column.
     const top = pts[Math.floor(pts.length / 2)]!;
-    const h = top.y - ground;
-    const col = new THREE.CylinderGeometry(0.04, 0.07, h, 8).translate(top.x, ground + h / 2, top.z);
-    add(col, M.support);
+    const T = tangents[0]!;
+    const side = new THREE.Vector3(-T.z, 0, T.x).normalize();
+    const crown = top.clone().addScaledVector(ups[Math.floor(pts.length / 2)]!, 0.12);
+    for (const k of [-1, 1]) {
+      const f = top.clone().addScaledVector(side, k * 0.5).setY(ground + 0.13);
+      const leg = crown.clone().sub(f);
+      const g2 = new THREE.CylinderGeometry(0.035, 0.05, leg.length(), 8);
+      g2.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), leg.clone().normalize()));
+      g2.translate((f.x + crown.x) / 2, (f.y + crown.y) / 2, (f.z + crown.z) / 2);
+      steel.push(g2);
+      pier(f.x, f.z);
+    }
   } else if (t.hIn !== t.hOut) {
     supportAt(Math.floor(pts.length * 0.3));
     supportAt(Math.floor(pts.length * 0.75));
   } else {
     supportAt(Math.floor(pts.length / 2));
   }
+  if (steel.length) add(mergeGeometries(steel)!, M.support);
+  if (concrete.length) add(mergeGeometries(concrete)!, M.footing);
   return g;
 }
 

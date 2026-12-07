@@ -53,6 +53,12 @@ export function createRedditPlatform(): Platform {
         }).catch(() => undefined);
       }, 1200);
     },
+    async publishPark(code) {
+      const res = await fetch('/api/park', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }) });
+      const data = (await res.json()) as { ok: boolean; message: string; url?: string };
+      if (!data.ok) throw new Error(data.message);
+      return data;
+    },
     async share(_text, challengeId, ev) {
       // Commenting as the player needs an explicit user gesture.
       let asUser: boolean;

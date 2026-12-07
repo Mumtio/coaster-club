@@ -7,6 +7,7 @@ import {
   utcDateString,
 } from '../../shared/core/challenges';
 import type { Challenge } from '../../shared/core/types';
+import { decodePark } from '../../shared/core/custom';
 
 export type PostInfo = { challenge: Challenge; date: string; created: number };
 
@@ -54,6 +55,10 @@ export async function postInfo(postId: string | undefined): Promise<PostInfo> {
   const now = Date.now();
   if (postId) {
     const h = await redis.hGetAll(`post:${postId}`);
+    // Player-made parks carry their own validated code.
+    const parkCode = h.park ?? (typeof context.postData?.park === 'string' ? context.postData.park : null);
+    const custom = parkCode ? decodePark(parkCode) : null;
+    if (custom) return { challenge: custom, date: h.date ?? utcDateString(now), created: Number(h.created ?? now) };
     const fromHash = h.challengeId ? challengeById(h.challengeId) : null;
     if (fromHash) {
       return { challenge: fromHash, date: h.date ?? utcDateString(now), created: Number(h.created ?? now) };

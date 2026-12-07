@@ -32,13 +32,32 @@ export class Train {
 
       // Rider
       const look = rider.look;
-      const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.26, 10), new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.8 }));
-      torso.position.set(0, 0.4, 0.08);
+      // Adult proportions: a seated body about three heads tall, shoulders
+      // wider than the hips, a neck, and legs tucked under the dash.
+      const shirtMat = new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.82 });
+      const skinMat = new THREE.MeshStandardMaterial({ color: look.skin, roughness: 0.62 });
+      const legMat = new THREE.MeshStandardMaterial({ color: 0x2f3a4a, roughness: 0.85 });
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.13, 6, 14).scale(1.3, 1, 0.78), shirtMat);
+      torso.position.set(0, 0.41, 0.1);
+      torso.rotation.x = 0.12;
       torso.castShadow = true;
       root.add(torso);
+      const shoulders = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.16, 4, 10).rotateZ(Math.PI / 2), shirtMat);
+      shoulders.position.set(0, 0.5, 0.11);
+      shoulders.castShadow = true;
+      root.add(shoulders);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 0.07, 10), skinMat);
+      neck.position.set(0, 0.565, 0.09);
+      neck.name = 'neck';
+      root.add(neck);
+      for (const sx of [-0.055, 0.055]) {
+        const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.042, 0.14, 4, 8).rotateX(Math.PI / 2), legMat);
+        thigh.position.set(sx, 0.31, -0.02);
+        root.add(thigh);
+      }
       const head = new THREE.Group();
-      head.position.set(0, 0.62, 0.06);
-      const skinMat = new THREE.MeshStandardMaterial({ color: look.skin, roughness: 0.7 });
+      head.position.set(0, 0.635, 0.07);
+      head.scale.set(0.74, 0.8, 0.76);
       const skull = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), skinMat);
       skull.castShadow = true;
       head.add(skull);
@@ -78,6 +97,37 @@ export class Train {
         brim.rotation.y = Math.PI / 2;
         head.add(brim);
         (cap.material as THREE.MeshStandardMaterial).color.set(look.shirt);
+      } else if (look.hairStyle === 'afro') {
+        const fro = new THREE.Mesh(new THREE.IcosahedronGeometry(0.17, 2), hairMat);
+        fro.position.set(0, 0.06, 0.03);
+        fro.scale.set(1, 0.85, 1);
+        head.add(fro);
+        cap.visible = false;
+      } else if (look.hairStyle === 'beanie') {
+        const knit = new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.95 });
+        cap.material = knit;
+        cap.scale.set(1.06, 1.1, 1.06);
+        const pom = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), new THREE.MeshStandardMaterial({ color: 0xf5efe3, roughness: 1 }));
+        pom.position.set(0, 0.14, 0.03);
+        head.add(pom);
+      } else if (look.hairStyle === 'mohawk') {
+        const crest = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.09, 0.2), hairMat);
+        crest.position.set(0, 0.13, 0.02);
+        head.add(crest);
+        cap.visible = false;
+      } else if (look.hairStyle === 'braids') {
+        for (const sx of [-0.1, 0.1]) {
+          const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.18, 4, 8), hairMat);
+          b.position.set(sx, -0.12, 0.05);
+          head.add(b);
+        }
+      } else if (look.hairStyle === 'bald') {
+        cap.visible = false;
+      }
+      if (look.beard) {
+        const beard = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 8, 0, Math.PI * 2, Math.PI * 0.55, Math.PI * 0.4), hairMat);
+        beard.position.set(0, 0.0, -0.015);
+        head.add(beard);
       }
       if (look.glasses) {
         const gl = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.007, 4, 12), new THREE.MeshStandardMaterial({ color: 0x1a1a1a }));
@@ -88,16 +138,17 @@ export class Train {
         }
       }
       root.add(head);
-      const armMat = new THREE.MeshStandardMaterial({ color: look.shirt, roughness: 0.8 });
+      const armMat = shirtMat;
       const handMat = skinMat;
       const mkArm = (sx: number) => {
         const pivot = new THREE.Group();
-        pivot.position.set(sx * 0.13, 0.5, 0.06);
-        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.24, 6), armMat);
+        pivot.position.set(sx * 0.15, 0.5, 0.1);
+        const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.2, 4, 8), armMat);
         arm.position.y = 0.12;
+        arm.castShadow = true;
         pivot.add(arm);
-        const hand = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 6), handMat);
-        hand.position.y = 0.25;
+        const hand = new THREE.Mesh(new THREE.SphereGeometry(0.028, 10, 8).scale(0.9, 1.2, 0.7), handMat);
+        hand.position.y = 0.255;
         pivot.add(hand);
         pivot.rotation.x = 1.9; // resting forward on the lap bar
         root.add(pivot);
@@ -137,7 +188,7 @@ export class Train {
       car.root.position.copy(pos).addScaledVector(upO, 0.06);
       // Tiny life: head bob and arms.
       const bob = Math.sin(t * 9 + i) * 0.01 * Math.min(speed, 4);
-      car.head.position.y = 0.62 + bob;
+      car.head.position.y = 0.635 + bob;
       car.head.rotation.z = Math.sin(t * 2.3 + i * 2) * 0.08;
       const target = car.mood === 'happy' ? 0.15 + Math.sin(t * 7 + i) * 0.12 : car.mood === 'nervous' ? 1.65 : 1.9;
       car.armL.rotation.x += (target - car.armL.rotation.x) * 0.15;

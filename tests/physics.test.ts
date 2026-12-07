@@ -178,3 +178,14 @@ test('wheel ratings exceed every legal load', () => {
   }
   assert.ok(W > 0);
 });
+
+test('a hazard crash test fails on the hazard tile, the hazard way', () => {
+  const ch = CHALLENGES.find((c) => c.id === 'red-rock-gorge')!;
+  const tiles = evaluate(ch, ch.witness).trace.tiles;
+  const tile = tiles.findIndex((t) => t.x === 4 && t.y === 3);
+  const sim = new RideSim(new TrainPath(ch, tiles), tiles.map((t) => t.type), { closed: true, start: TILE * 0.78, hazard: { tile, kind: 'chasm' } });
+  let guard = 0;
+  while (!sim.done && guard++ < 200000) sim.step();
+  assert.equal(sim.failure?.kind, 'chasm');
+  assert.equal(sim.failure?.tile, tile);
+});

@@ -24,10 +24,11 @@ function solve(ch: Challenge) {
   const route: Route = [];
   const visited = new Set<string>([`${sx},${sy}`]);
   let timedOut = false;
+  let nodes = 0;
 
   const dfs = (x: number, y: number, dir: Dir, h: number, speed: number, cost: number) => {
     if (timedOut) return;
-    if ((found & 1023) === 0 && Date.now() - t0 > seconds * 1000) {
+    if ((++nodes & 4095) === 0 && Date.now() - t0 > seconds * 1000) {
       timedOut = true;
       return;
     }

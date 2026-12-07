@@ -2,8 +2,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Challenge } from '../../shared/core/types';
-import { cellKind } from '../../shared/core/engine';
+import { cellKind, isHazard } from '../../shared/core/engine';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { TILE, HILL, cellCenter, BASE } from './track';
+import { cactus, conifer, desertShrub, grassBladeTexture, leafyCrown, rng, trunk, tuftGeometry } from './nature';
+import { buildHazards, paintHazardCell } from './hazards';
 import { grassTexture, glowTexture, skyTexture, stoneTexture, stripeTexture, woodTexture } from './textures';
 
 export type Quality = 'low' | 'medium' | 'high';
@@ -44,9 +47,13 @@ export class World {
   /** World-space bounds of the build grid. */
   halfW: number;
   halfH: number;
+  private canyon: boolean;
+  private hazardAnim: (t: number) => void = () => {};
 
   constructor(private ch: Challenge, private quality: Quality, scene: THREE.Scene) {
-    this.mood = MOODS[ch.mood];
+    this.canyon = ch.biome === 'canyon';
+    // Canyon days: warmer, dustier sky and haze over the same lighting preset.
+    this.mood = this.canyon ? { ...MOODS[ch.mood], sky: ['#5a8cc2', '#e6b98c', '#f4d6ae'], fog: '#e3bf94', hemiGround: 0x8a5a3a } : MOODS[ch.mood];
     this.halfW = (ch.terrain.width * TILE) / 2;
     this.halfH = (ch.terrain.height * TILE) / 2;
     const m = this.mood;
@@ -80,6 +87,7 @@ export class World {
     this.buildGridOverlay();
     this.buildTrees();
     this.buildRocksAndBridges();
+    this.hazardAnim = buildHazards(ch, this.group, new THREE.MeshStandardMaterial({ map: stoneTexture(), color: this.canyon ? 0xc9825a : 0xbdb6a8, roughness: 0.95, flatShading: true }));
     this.buildStation();
     this.buildVistas();
     this.buildDecor();
@@ -98,15 +106,20 @@ export class World {
 
   /** Rectangles (world XZ) covered by river, extended past the grid edges. */
   private riverRects(): { x0: number; x1: number; z0: number; z1: number }[] {
+    return this.kindRects(['water', 'bridge']);
+  }
+
+  /** Horizontal runs of the given cell kinds, extended past the grid edges. */
+  private kindRects(kinds: string[]): { x0: number; x1: number; z0: number; z1: number }[] {
     const ch = this.ch;
     const rects: { x0: number; x1: number; z0: number; z1: number }[] = [];
     for (let y = 0; y < ch.terrain.height; y++) {
       let x = 0;
       while (x < ch.terrain.width) {
         const k = cellKind(ch, x, y);
-        if (k === 'water' || k === 'bridge') {
+        if (kinds.includes(k ?? '')) {
           let e = x;
-          while (e + 1 < ch.terrain.width && ['water', 'bridge'].includes(cellKind(ch, e + 1, y) ?? '')) e++;
+          while (e + 1 < ch.terrain.width && kinds.includes(cellKind(ch, e + 1, y) ?? '')) e++;
           const a = cellCenter(ch, x, y);
           const b = cellCenter(ch, e, y);
           rects.push({
@@ -133,6 +146,11 @@ export class World {
     const hills: THREE.Vector3[] = [];
     for (let y = 0; y < this.ch.terrain.height; y++)
       for (let x = 0; x < this.ch.terrain.width; x++) if (cellKind(this.ch, x, y) === 'hill') hills.push(cellCenter(this.ch, x, y));
+    const gorges = this.kindRects(['chasm']);
+    const canyon = this.canyon;
+    const rockA = new THREE.Color('#b8693f');
+    const rockB = new THREE.Color('#e0a46e');
+    const dust = new THREE.Color('#e3b783');
     const sand = new THREE.Color('#c9b48a');
     const mud = new THREE.Color('#6d5a3e');
     const c = new THREE.Color();
@@ -158,11 +176,34 @@ export class World {
         const d = Math.hypot(x - hc.x, z - hc.z);
         h = Math.max(h, HILL * (1 - THREE.MathUtils.smoothstep(d, 0.7, 1.9)));
       }
-      // Gentle rolling land far from the build area.
+      // Gorges: steep-walled drops.
+      let dGorge = Infinity;
+      for (const r of gorges) {
+        const dx = Math.max(r.x0 - x, 0, x - r.x1);
+        const dz = Math.max(r.z0 - z, 0, z - r.z1);
+        const inside = x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1;
+        dGorge = Math.min(dGorge, inside ? -Math.min(x - r.x0, r.x1 - x, z - r.z0, r.z1 - z) : Math.hypot(dx, dz));
+      }
+      if (dGorge < 0.2) h = Math.min(h, THREE.MathUtils.lerp(-3.4, 0, THREE.MathUtils.smoothstep(dGorge, -0.32, 0.2)));
       const far = Math.max(Math.abs(x) - this.halfW - 2, Math.abs(z) - this.halfH - 2, 0);
-      if (far > 0 && dRiver > 1) h += Math.min(far * 0.06, 1.8) * (0.6 + 0.4 * Math.sin(x * 0.21) * Math.cos(z * 0.17));
+      if (canyon) {
+        // Flat-topped mesas with sheer sides, rising away from the board.
+        const n = Math.sin(x * 0.19 + Math.sin(z * 0.11) * 2.3) * Math.cos(z * 0.16 - Math.cos(x * 0.13) * 1.9);
+        const mesa = THREE.MathUtils.smoothstep(n, 0.12, 0.2) * (3.5 + 2.5 * Math.sin(x * 0.07 + z * 0.05));
+        if (far > 1.5 && dRiver > 1.5 && dGorge > 0.6) h += mesa * THREE.MathUtils.smoothstep(far, 1.5, 6) + Math.min(far * 0.05, 1);
+      } else if (far > 0 && dRiver > 1) {
+        // Gentle rolling land far from the build area.
+        h += Math.min(far * 0.06, 1.8) * (0.6 + 0.4 * Math.sin(x * 0.21) * Math.cos(z * 0.17));
+      }
       pos.setY(i, h);
-      if (dRiver < 0.9) c.copy(mud).lerp(sand, THREE.MathUtils.smoothstep(dRiver, -0.4, 0.9));
+      if (canyon || h < -0.8) {
+        // Layered sandstone: strata by height, dust on flat ground.
+        const strata = 0.5 + 0.5 * Math.sin(h * 5.5 + Math.sin(x * 0.4) * 0.6);
+        c.copy(rockA).lerp(rockB, strata);
+        if (canyon && Math.abs(h) < 0.08) c.copy(dust).multiplyScalar(0.92 + 0.08 * Math.sin(x * 1.3 + z * 0.7));
+        if (!canyon && h > -0.8) c.setRGB(0.9, 0.9, 0.86);
+        if (h < -0.8) c.multiplyScalar(THREE.MathUtils.lerp(1, 0.45, THREE.MathUtils.smoothstep(-h, 0.8, 3.4)));
+      } else if (dRiver < 0.9) c.copy(mud).lerp(sand, THREE.MathUtils.smoothstep(dRiver, -0.4, 0.9));
       else {
         // Soft patches of lusher and drier grass so the lawn isn't one flat sheet.
         const n = Math.sin(x * 0.55 + Math.sin(z * 0.37) * 2.1) * Math.cos(z * 0.62 - Math.cos(x * 0.29) * 1.7);
@@ -176,7 +217,7 @@ export class World {
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ map: grassTexture(), vertexColors: true, roughness: 0.95 });
+    const mat = new THREE.MeshStandardMaterial({ map: canyon ? stoneTexture() : grassTexture(), vertexColors: true, roughness: 0.95, color: canyon ? 0xf0e0cc : 0xffffff });
     (mat.map as THREE.Texture).repeat.set(18, 18);
     this.ground = new THREE.Mesh(geo, mat);
     this.ground.receiveShadow = true;
@@ -209,7 +250,116 @@ export class World {
     edge(hh * 2 - 0.5, w, 0, Math.PI / 2);
   }
 
+  /**
+   * Calm, glassy water with a real planar reflection of the banks, track and
+   * sky, broken up by slow ripples. One reflector covers every river cell.
+   */
+  private buildMirrorWater(): boolean {
+    const rects = this.riverRects();
+    if (!rects.length) return true;
+    const m = this.mood;
+    const parts = rects.map((r) => {
+      const wdt = r.x1 - r.x0;
+      const dep = r.z1 - r.z0 + 0.8;
+      const cx = (r.x0 + r.x1) / 2;
+      const cz = (r.z0 + r.z1) / 2;
+      // Reflector plane is local XY with +Z normal; rotated -90° about X, local y maps to world -z.
+      const g = new THREE.PlaneGeometry(wdt, dep, 1, 1).translate(cx, -cz, 0);
+      const bank = new Float32Array(8);
+      for (let i = 0; i < 4; i++) {
+        bank[i * 2] = cz - dep / 2;
+        bank[i * 2 + 1] = cz + dep / 2;
+      }
+      g.setAttribute('aBank', new THREE.BufferAttribute(bank, 2));
+      return g;
+    });
+    const geo = mergeGeometries(parts);
+    if (!geo) return false;
+    const res = this.quality === 'high' ? 1024 : 512;
+    const sun = new THREE.Vector3(...m.sunPos).normalize();
+    const shader = {
+      name: 'MirrorWater',
+      uniforms: {
+        color: { value: null },
+        tDiffuse: { value: null },
+        textureMatrix: { value: null },
+        uTime: { value: 0 },
+        uDeep: { value: new THREE.Color(m.water[0]) },
+        uShallow: { value: new THREE.Color(m.water[1]) },
+        uSun: { value: sun },
+        uSunCol: { value: new THREE.Color(m.sun) },
+        uFogColor: { value: new THREE.Color(m.fog) },
+        uFogNear: { value: 38 },
+        uFogFar: { value: 95 },
+      },
+      vertexShader: /* glsl */ `
+        uniform mat4 textureMatrix;
+        attribute vec2 aBank;
+        varying vec4 vUvP; varying vec3 vWorld; varying vec2 vBank; varying float vFogDepth;
+        void main(){
+          vUvP = textureMatrix * vec4(position, 1.0);
+          vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; vBank = aBank;
+          vec4 mv = viewMatrix * w; vFogDepth = -mv.z; gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse; uniform float uTime;
+        uniform vec3 uDeep; uniform vec3 uShallow; uniform vec3 uSun; uniform vec3 uSunCol;
+        uniform vec3 uFogColor; uniform float uFogNear; uniform float uFogFar;
+        varying vec4 vUvP; varying vec3 vWorld; varying vec2 vBank; varying float vFogDepth;
+        float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+        float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+          return mix(mix(h(i),h(i+vec2(1,0)),f.x), mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x), f.y); }
+        float fbm(vec2 p){ float a=0.5, s=0.0; for(int i=0;i<4;i++){ s+=a*n(p); p*=2.07; a*=0.5; } return s; }
+        float surf(vec2 p, float t){
+          return fbm(p*2.2 + vec2(t*0.22, t*0.05)) * 0.6 + fbm(p*5.3 - vec2(t*0.31, -t*0.17)) * 0.4;
+        }
+        void main(){
+          vec2 p = vWorld.xz; float t = uTime; float e = 0.02;
+          float c0 = surf(p, t);
+          vec3 N = normalize(vec3(-(surf(p+vec2(e,0.0),t)-c0)*2.2/e*0.06, 1.0, -(surf(p+vec2(0.0,e),t)-c0)*2.2/e*0.06));
+          vec3 V = normalize(cameraPosition - vWorld);
+          float edge = min(vWorld.z - vBank.x, vBank.y - vWorld.z);
+          float shallow = 1.0 - smoothstep(0.0, 0.8, edge);
+          // Rippled reflection: perturb the projective lookup by the surface normal.
+          vec4 uv = vUvP; uv.xy += N.xz * 0.035 * uv.w;
+          vec3 refl = texture2DProj(tDiffuse, uv).rgb;
+          // Schlick-like Fresnel with a floor, so overhead views still mirror the banks.
+          float fres = 0.3 + 0.7 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+          vec3 body = mix(uDeep, uShallow, shallow * 0.45 + c0 * 0.1) * 0.85;
+          // A true mirror blend: bright sky lifts the water, reflected banks and
+          // track darken it, tinted slightly by the water itself.
+          vec3 col = mix(body, refl * mix(vec3(1.0), uShallow * 1.6, 0.3) * 0.82, clamp(fres, 0.0, 0.85));
+          // Sun specular, tight.
+          vec3 R = reflect(-V, N);
+          col += uSunCol * pow(max(dot(R, uSun), 0.0), 400.0) * 0.6;
+          // A thin lap of foam where the water meets the bank.
+          float foam = smoothstep(0.1, 0.0, edge) * (0.4 + 0.45 * n(p * 9.0 + vec2(t * 0.8, 0.0)));
+          col = mix(col, vec3(0.92, 0.95, 0.94), clamp(foam, 0.0, 0.7));
+          float fogF = smoothstep(uFogNear, uFogFar, vFogDepth);
+          gl_FragColor = vec4(mix(col, uFogColor, fogF), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    };
+    const mirror = new Reflector(geo, { shader, textureWidth: res, textureHeight: res, clipBias: 0.003, multisample: this.quality === 'high' ? 4 : 0 });
+    // Looking down at water you see the upper sky mirrored, not the pale horizon backdrop.
+    const zenith = new THREE.Color(m.sky[0]);
+    const render = mirror.onBeforeRender;
+    mirror.onBeforeRender = function (renderer, scene, camera, geometry, material, group) {
+      const bg = scene.background;
+      scene.background = zenith;
+      render.call(this, renderer, scene, camera, geometry, material, group);
+      scene.background = bg;
+    };
+    mirror.rotation.x = -Math.PI / 2;
+    mirror.position.y = -0.16;
+    this.water.push(mirror.material as THREE.ShaderMaterial);
+    this.group.add(mirror);
+    return true;
+  }
+
   private buildWater() {
+    if (this.quality !== 'low' && this.buildMirrorWater()) return;
     const m = this.mood;
     for (const r of this.riverRects()) {
       const wdt = r.x1 - r.x0;
@@ -295,6 +445,7 @@ export class World {
           g.strokeRect(x * px + 3, y * px + 3, px - 6, px - 6);
           g.setLineDash([]);
         }
+        if (isHazard(k)) paintHazardCell(g, k, x, y, px);
         if (k === 'bridge') {
           g.strokeStyle = 'rgba(255,220,140,0.9)';
           g.lineWidth = 3;
@@ -356,50 +507,117 @@ export class World {
           const p = cellCenter(this.ch, x, y);
           positions.push({ x: p.x, z: p.z, s: 1.35 });
         }
-    const trunkGeo = new THREE.CylinderGeometry(0.08, 0.13, 1, 6).translate(0, 0.5, 0);
-    const crownGeo = new THREE.IcosahedronGeometry(0.62, 1);
-    const crown2 = new THREE.ConeGeometry(0.55, 1.3, 7).translate(0, 0.4, 0);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.9 });
-    const crownMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, flatShading: true });
+    const detail = this.quality === 'high' ? 2 : 1;
+    if (this.canyon) {
+      this.buildCacti(positions.filter((_, i) => i % 2 === 0), r);
+      this.buildGrass();
+      return;
+    }
+    const crownGeos = [leafyCrown(3, detail), leafyCrown(17, detail), conifer(5), conifer(23)];
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.95 });
+    const crownMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
     const n = positions.length;
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, n);
-    const crownsA = new THREE.InstancedMesh(crownGeo, crownMat, n);
-    const crownsB = new THREE.InstancedMesh(crown2, crownMat, n);
+    const trunks = new THREE.InstancedMesh(trunk(), trunkMat, n);
+    const crowns = crownGeos.map((g) => new THREE.InstancedMesh(g, crownMat, n));
+    const counts = [0, 0, 0, 0];
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const col = new THREE.Color();
-    const greens = this.ch.mood === 'night' ? ['#2c4a3a', '#24402f', '#35543d'] : this.ch.mood === 'sunset' || this.ch.mood === 'golden' ? ['#5d7a3a', '#6f8a3e', '#4a6a34', '#8a8f3e'] : ['#4f7d3d', '#5f8f45', '#3f6b36', '#6d9a4a'];
-    let a = 0;
-    let b = 0;
+    const greens = this.ch.mood === 'night' ? ['#3f6a52', '#355f45', '#4a7656'] : this.ch.mood === 'sunset' || this.ch.mood === 'golden' ? ['#6d8f44', '#80a04a', '#5a7c3e', '#9aa04a'] : ['#5c9147', '#6ea552', '#4b7d40', '#7eae58'];
     positions.forEach((p, i) => {
       const s = p.s;
+      const kind = r() < 0.35 ? 2 + (i % 2) : i % 2;
+      const conif = kind >= 2;
       q.setFromEuler(new THREE.Euler(0, r() * 6.28, 0));
-      m4.compose(new THREE.Vector3(p.x, 0, p.z), q, new THREE.Vector3(s, s * (0.9 + r() * 0.5), s));
+      const th = conif ? 0.35 : 0.75 + r() * 0.2;
+      m4.compose(new THREE.Vector3(p.x, 0, p.z), q, new THREE.Vector3(s, s * th, s));
       trunks.setMatrixAt(i, m4);
       col.set(greens[i % greens.length]!);
-      col.offsetHSL(0, 0, (r() - 0.5) * 0.06);
-      const conifer = r() < 0.35;
-      m4.compose(new THREE.Vector3(p.x, s * (conifer ? 0.9 : 1.15), p.z), q, new THREE.Vector3(s, s * (conifer ? 1.2 : 0.95), s));
-      if (conifer) {
-        crownsB.setMatrixAt(b, m4);
-        crownsB.setColorAt(b++, col);
-      } else {
-        crownsA.setMatrixAt(a, m4);
-        crownsA.setColorAt(a++, col);
-      }
+      col.offsetHSL((r() - 0.5) * 0.02, 0, (r() - 0.5) * 0.08);
+      const hs = s * (0.9 + r() * 0.3);
+      m4.compose(new THREE.Vector3(p.x, s * th * (conif ? 0.4 : 0.82), p.z), q, new THREE.Vector3(hs, hs * (conif ? 1.05 : 0.95), hs));
+      const im = crowns[kind]!;
+      im.setMatrixAt(counts[kind]!, m4);
+      im.setColorAt(counts[kind]!++, col);
     });
-    crownsA.count = a;
-    crownsB.count = b;
-    for (const im of [trunks, crownsA, crownsB]) {
+    crowns.forEach((im, k) => (im.count = counts[k]!));
+    for (const im of [trunks, ...crowns]) {
       im.castShadow = this.quality !== 'low';
       im.receiveShadow = true;
       this.group.add(im);
     }
+    this.buildGrass();
+  }
+
+  /** Desert planting for canyon days: saguaros and dry shrubs. */
+  private buildCacti(positions: { x: number; z: number; s: number }[], r: () => number) {
+    const geos = [cactus(4), cactus(11), desertShrub(2), desertShrub(9)];
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 });
+    const ims = geos.map((g) => new THREE.InstancedMesh(g, mat, positions.length));
+    const counts = [0, 0, 0, 0];
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const col = new THREE.Color();
+    const tints = ['#5f8a4a', '#6f9652', '#8a8f52', '#9a8a5a'];
+    positions.forEach((p, i) => {
+      const k = r() < 0.45 ? i % 2 : 2 + (i % 2);
+      q.setFromEuler(new THREE.Euler(0, r() * 6.28, 0));
+      const s = p.s * (k < 2 ? 0.9 : 0.7);
+      m4.compose(new THREE.Vector3(p.x, 0, p.z), q, new THREE.Vector3(s, s, s));
+      const im = ims[k]!;
+      im.setMatrixAt(counts[k]!, m4);
+      im.setColorAt(counts[k]!++, col.set(tints[k]!).offsetHSL(0, 0, (r() - 0.5) * 0.08));
+    });
+    ims.forEach((im, k) => {
+      im.count = counts[k]!;
+      im.castShadow = this.quality !== 'low';
+      im.receiveShadow = true;
+      this.group.add(im);
+    });
+  }
+
+  /** Grass tufts and wildflowers off the board, thickest along the banks. */
+  private buildGrass() {
+    const count = this.quality === 'low' ? 350 : this.quality === 'medium' ? 900 : 1800;
+    const r = rng(101 + this.ch.number);
+    const tuftMat = new THREE.MeshStandardMaterial({ map: grassBladeTexture(), alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.95, color: this.canyon ? 0xe8c070 : this.ch.mood === 'night' ? 0x5a7568 : 0x9fb882 });
+    const tufts = new THREE.InstancedMesh(tuftGeometry(), tuftMat, count);
+    const flowerGeo = new THREE.IcosahedronGeometry(0.035, 0);
+    const flowers = new THREE.InstancedMesh(flowerGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 }), Math.floor(count / 4));
+    const palette = ['#f4f1e6', '#f2c94c', '#e7837a', '#b99be0', '#f6f0b2'];
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const col = new THREE.Color();
+    let t = 0;
+    let f = 0;
+    let guard = 0;
+    while (t < count && guard++ < count * 20) {
+      const x = (r() - 0.5) * 60;
+      const z = (r() - 0.5) * 50;
+      if (this.inBuildArea(x, z, 0.7) || this.onRiver(x, z, 0.25)) continue;
+      // Denser near the river banks and the board edge.
+      const nearBank = this.onRiver(x, z, 1.4);
+      if (!nearBank && r() < 0.45) continue;
+      q.setFromEuler(new THREE.Euler(0, r() * 6.28, 0));
+      const sc = 0.7 + r() * 0.9;
+      m4.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(sc, sc * (0.8 + r() * 0.6), sc));
+      tufts.setMatrixAt(t++, m4);
+      if (this.canyon && r() < 0.6) continue;
+      if (!this.canyon && f < flowers.count && r() < 0.25) {
+        m4.compose(new THREE.Vector3(x + (r() - 0.5) * 0.2, 0.16 * sc, z + (r() - 0.5) * 0.2), q, new THREE.Vector3(1, 0.6, 1));
+        flowers.setMatrixAt(f, m4);
+        flowers.setColorAt(f++, col.set(palette[Math.floor(r() * palette.length)]!));
+      }
+    }
+    tufts.count = t;
+    flowers.count = f;
+    tufts.receiveShadow = true;
+    this.group.add(tufts, flowers);
   }
 
   private buildRocksAndBridges() {
     const ch = this.ch;
-    const rockMat = new THREE.MeshStandardMaterial({ map: stoneTexture(), color: 0xbdb6a8, roughness: 0.95, flatShading: true });
+    const rockMat = new THREE.MeshStandardMaterial({ map: stoneTexture(), color: this.canyon ? 0xc9825a : 0xbdb6a8, roughness: 0.95, flatShading: true });
     const rockGeo = new THREE.DodecahedronGeometry(0.35, 0);
     const rocks: THREE.Matrix4[] = [];
     let seed = 9;
@@ -591,8 +809,9 @@ export class World {
       const t = new THREE.CanvasTexture(c);
       t.colorSpace = THREE.SRGBColorSpace;
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false }));
-      sp.scale.set(0.6, 0.6, 1);
-      sp.position.set(p.x, baseY + 1.9, p.z);
+      // Low over its own cell, so it reads as belonging to the viewpoint, not the cell beyond.
+      sp.scale.set(0.5, 0.5, 1);
+      sp.position.set(p.x - 0.1, baseY + 0.8, p.z);
       sp.renderOrder = 5;
       sp.userData.vista = true;
       this.group.add(sp);
@@ -688,11 +907,15 @@ export class World {
     }
 
     // Distant hills ring.
-    const hillMat = new THREE.MeshStandardMaterial({ color: this.ch.mood === 'night' ? 0x1d2b33 : 0x6f8a6a, roughness: 1, flatShading: true });
+    // Canyon days get far buttes (flat-topped, red) instead of green hills.
+    const hillMat = new THREE.MeshStandardMaterial({ color: this.canyon ? 0xb9744c : this.ch.mood === 'night' ? 0x1d2b33 : 0x6f8a6a, roughness: 1, flatShading: true });
     for (let i = 0; i < 14; i++) {
       const a = (i / 14) * Math.PI * 2;
-      const m = new THREE.Mesh(new THREE.ConeGeometry(6 + (i % 3) * 2, 5 + (i % 4) * 2.2, 5), hillMat);
-      m.position.set(Math.cos(a) * 52, 1.5, Math.sin(a) * 52);
+      const geo = this.canyon
+        ? new THREE.CylinderGeometry(4 + (i % 3) * 1.5, 6 + (i % 3) * 2, 6 + (i % 4) * 2.5, 7)
+        : new THREE.ConeGeometry(6 + (i % 3) * 2, 5 + (i % 4) * 2.2, 5);
+      const m = new THREE.Mesh(geo, hillMat);
+      m.position.set(Math.cos(a) * 52, this.canyon ? 2.5 : 1.5, Math.sin(a) * 52);
       this.group.add(m);
     }
 
@@ -747,6 +970,7 @@ export class World {
   }
 
   update(t: number) {
+    this.hazardAnim(t);
     for (const c of this.clouds) {
       const d = Math.hypot(c.position.x, c.position.z);
       const a = Math.atan2(c.position.z, c.position.x) + (c.userData.drift as number) * 0.0006;

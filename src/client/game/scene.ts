@@ -12,8 +12,8 @@ import { PIECES } from '../../shared/core/pieces';
 import { World, type Quality } from './world';
 import { PIECE_COLORS, TILE, HILL, TrainPath, buildTileMesh, cellCenter, displayTiles, ghostMaterial, LEVEL, BASE } from './track';
 import { badgeTexture } from './textures';
-import { Train, CAR_GAP } from './train';
-import { PHYS, RideSim, type Failure, type RideEvent } from './physics';
+import { Train } from './train';
+import { PHYS, RideSim, type Failure, type HazardFail, type RideEvent } from './physics';
 
 export type MarkerState = {
   hover?: { x: number; y: number } | null;
@@ -35,6 +35,8 @@ export type RideOptions = {
   closed?: boolean;
   /** Slow motion around this sim time (s), for the "what went wrong" replay. */
   slowAt?: number;
+  /** Hazard crash test: where and how the train fails. */
+  hazard?: { tile: number; kind: HazardFail } | undefined;
 };
 
 const sig = (t: TileTrace) => `${t.x},${t.y},${t.type},${t.inDir},${t.outDir},${t.hIn},${t.hOut}`;
@@ -147,6 +149,25 @@ export class GameScene {
     ro.observe(container);
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  /** Swap in a different park (level editor): rebuild the world in place. */
+  setChallenge(ch: Challenge) {
+    this.stopRide();
+    this.setGhost(null);
+    this.ch = ch;
+    this.scene.remove(this.world.group);
+    this.world.group.traverse((o) => {
+      const any = o as THREE.Object3D & { dispose?: () => void; geometry?: THREE.BufferGeometry; material?: THREE.Material | THREE.Material[] };
+      if ((o as unknown as { isReflector?: boolean }).isReflector && any.dispose) any.dispose();
+      any.geometry?.dispose();
+      const mats = Array.isArray(any.material) ? any.material : any.material ? [any.material] : [];
+      for (const m of mats) m.dispose();
+    });
+    this.world = new World(ch, this.quality, this.scene);
+    this.scene.environmentIntensity = this.world.envIntensity;
+    this.renderer.toneMappingExposure = this.world.exposure;
+    this.resize();
   }
 
   private clampTarget() {
@@ -382,7 +403,7 @@ export class GameScene {
     this.scene.add(this.train.group);
     const start = TILE * 0.78;
     const closed = opts.closed ?? true;
-    const sim = new RideSim(this.path, tiles.map((t) => t.type), { closed, start, ground: (x, z) => this.groundAt(x, z) });
+    const sim = new RideSim(this.path, tiles.map((t) => t.type), { closed, start, ground: (x, z) => this.groundAt(x, z), ...(opts.hazard ? { hazard: opts.hazard } : {}) });
     this.ride = { tiles, sim, s: start, end: this.path.length + start, lastTile: -1, cb, clackT: 0, t: 0, done: false, slowAt: opts.slowAt, shake: 0, crashCam: null, hold: 0 };
     this.rideView = view;
     this.camMode = view === 'train' ? 'ride-train' : 'ride-park';
@@ -398,6 +419,7 @@ export class GameScene {
     const gy = Math.round(z / TILE + (this.ch.terrain.height - 1) / 2);
     const k = cellKind(this.ch, gx, gy);
     if (k === 'hill') return { y: HILL, water: false };
+    if (k === 'chasm') return { y: -3.3, water: false };
     if (k === 'water') return { y: -0.12, water: true };
     return { y: 0, water: false };
   }
@@ -408,6 +430,7 @@ export class GameScene {
     this.camMode = v === 'train' ? 'ride-train' : 'ride-park';
     this.controls.enabled = v === 'park';
     if (v === 'train') this.placeChase(true);
+    else this.povHead(false);
   }
 
   /** Jump to the end of the ride (skip): finish the simulation at once. */
@@ -428,6 +451,7 @@ export class GameScene {
     this.ride.done = true;
     const cb = this.ride.cb;
     if (!this.ride.sim.failure) {
+      this.povHead(false);
       this.camMode = 'ride-park';
       this.controls.enabled = true;
     }
@@ -462,13 +486,28 @@ export class GameScene {
     return Math.min(5, Math.abs(this.ride.sim.v) / 4);
   }
 
-  private chaseLift = 1.15;
   private chaseTmp = { pos: new THREE.Vector3(), tan: new THREE.Vector3(), up: new THREE.Vector3() };
+  private povFov = 62;
+  private povLean = new THREE.Vector2();
+  /** Show or hide the lead rider's head (the onboard camera sits inside it). */
+  private povHead(hidden: boolean) {
+    const car = this.train?.cars[0];
+    if (!car) return;
+    car.head.visible = !hidden;
+    const neck = car.root.getObjectByName('neck');
+    if (neck) neck.visible = !hidden;
+  }
+  /**
+   * Onboard camera: rigidly mounted at the front-seat rider's eyes, like a
+   * real ride video. Speed adds vibration and a wider lens, the lift chain
+   * judders, and rider G leans the head.
+   */
   private placeChase(instant = false) {
     if (!this.path || !this.ride) return;
     const r = this.ride;
     if (r.sim.phase === 'flight' || (r.sim.failure && r.sim.failure.kind !== 'rollback')) {
-      // Hold the camera where it was and watch the wreck.
+      // Thrown clear: hold a camera above where we were and watch the wreck.
+      this.povHead(false);
       if (!r.crashCam) r.crashCam = this.persp.position.clone().add(new THREE.Vector3(0, 0.9, 0));
       const c = new THREE.Vector3();
       for (const car of this.train?.cars ?? []) c.add(car.root.position);
@@ -479,23 +518,44 @@ export class GameScene {
       this.persp.lookAt(c);
       return;
     }
-    const s = r.s;
-    this.path.sample(s - CAR_GAP * 2 - 1.5, this.chaseTmp);
-    const back = this.chaseTmp.pos.clone();
-    const upB = this.chaseTmp.up.clone();
-    this.path.sample(s + 1.8, this.chaseTmp);
-    const ahead = this.chaseTmp.pos.clone();
-    const upA = this.chaseTmp.up.clone();
-    const up = upB.lerp(upA, 0.5).normalize();
-    // Stay low inside loops so the camera doesn't cut through the track.
-    const inLoop = r.tiles[this.path.tileAt(s - CAR_GAP * 2 - 1.5)]?.type === 'loop' || r.tiles[this.path.tileAt(s)]?.type === 'loop';
-    this.chaseLift += ((inLoop ? 0.55 : 1.15) - this.chaseLift) * (instant ? 1 : 0.08);
-    const desired = back.clone().addScaledVector(up, this.chaseLift);
-    const k = instant ? 1 : 0.18;
-    this.persp.position.lerp(desired, k);
-    if (r.shake > 0) this.persp.position.add(new THREE.Vector3((Math.random() - 0.5) * r.shake, (Math.random() - 0.5) * r.shake, (Math.random() - 0.5) * r.shake));
-    this.persp.up.lerp(up, instant ? 1 : 0.12).normalize();
-    this.persp.lookAt(ahead.addScaledVector(up, 0.1));
+    this.povHead(true);
+    const v = Math.abs(r.sim.v);
+    const g = r.sim.g[0] ?? { up: 1, side: 0, fwd: 0 };
+    const t = r.t;
+    // Car frame at the lead car, as Train.place builds it.
+    this.path.sample(r.s, this.chaseTmp);
+    const tan = this.chaseTmp.tan.clone();
+    const side = new THREE.Vector3().crossVectors(tan, this.chaseTmp.up).normalize();
+    const up = new THREE.Vector3().crossVectors(side, tan).normalize();
+    const eye = this.chaseTmp.pos.clone().addScaledVector(up, 0.06 + 0.62).addScaledVector(tan, 0.06);
+
+    // Head lean: sideways G pushes the head outward; vertical G nods it.
+    const k = instant ? 1 : 0.1;
+    this.povLean.x += (THREE.MathUtils.clamp(-g.side * 0.07, -0.18, 0.18) - this.povLean.x) * k;
+    this.povLean.y += (THREE.MathUtils.clamp((g.up - 1) * -0.025 + g.fwd * 0.04, -0.1, 0.1) - this.povLean.y) * k;
+    eye.addScaledVector(side, this.povLean.x * 0.12).addScaledVector(up, this.povLean.y * 0.15);
+
+    // Vibration: smooth multi-frequency noise scaled by speed, plus chain clatter on the lift.
+    const lift = r.tiles[this.path.tileAt(r.s)]?.type === 'lift';
+    const amp = Math.min(1, v / 22) * 0.012 + (lift ? 0.004 : 0) + r.shake * 0.5;
+    const n = (f: number, p: number) => Math.sin(t * f + p) * 0.6 + Math.sin(t * f * 2.7 + p * 1.9) * 0.4;
+    const clatter = lift ? (Math.sin(t * 38) > 0.6 ? 0.003 : 0) : 0;
+    eye.addScaledVector(up, n(31, 0.3) * amp + clatter).addScaledVector(side, n(23, 1.7) * amp * 0.7);
+
+    const look = eye.clone().addScaledVector(tan, 3).addScaledVector(up, -0.55 + this.povLean.y * 2);
+    look.addScaledVector(side, n(17, 2.4) * amp * 2);
+    this.persp.position.copy(eye);
+    const camUp = up.clone().applyAxisAngle(tan, this.povLean.x + n(13, 0.9) * amp * 1.5);
+    this.persp.up.copy(camUp);
+    this.persp.lookAt(look);
+
+    // Wider lens with speed, for the rush.
+    const fov = 64 + Math.min(1, v / 25) * 14;
+    this.povFov += (fov - this.povFov) * (instant ? 1 : 0.05);
+    if (Math.abs(this.persp.fov - this.povFov) > 0.05) {
+      this.persp.fov = this.povFov;
+      this.persp.updateProjectionMatrix();
+    }
   }
 
   /** Put the train where the simulation says it is. */

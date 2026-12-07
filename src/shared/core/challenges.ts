@@ -8,6 +8,13 @@ const P = (x: number, y: number, type: BuildPiece, rot: Dir) => ({ x, y, type, r
 
 const W = (s: string): Route => decodeRoute(s) ?? [];
 
+/** Stamp hazard cells onto terrain rows: [x, y, legend char]. */
+const HZ = (rows: string[], cells: [number, number, '!' | 'g' | 'w' | 'v'][]): string[] => {
+  const out = rows.map((r) => [...r]);
+  for (const [x, y, c] of cells) if (out[y]) out[y]![x] = c;
+  return out.map((r) => r.join(''));
+};
+
 const STD_INV = { lift: 2, drop: 2, loop: 2, scenic: 3, brake: 2 };
 const STD_LIMITS = { maxHeight: 2, maxApproachSpeed: 2, minTiles: 8 };
 
@@ -18,7 +25,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'River Run',
     tagline: 'Three riders, three very different ideas of fun.',
     mood: 'golden',
-    terrain: { width: 7, height: 5, rows: ['t.....t', '.......', '.......', '.......', '~~~~~~~'] },
+    terrain: { width: 7, height: 5, rows: HZ(['t.....t', '.......', '.......', '.......', '~~~~~~~'], [[4, 0, '!']]) },
     station: { x: 2, y: 1 },
     vistas: [{ x: 3, y: 4 }],
     budget: 160,
@@ -45,7 +52,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'Sunset Sprint',
     tagline: 'Fewer coins, a hungry rider, and one last light.',
     mood: 'sunset',
-    terrain: { width: 7, height: 5, rows: ['t.....t', '.......', '...t...', '.......', '~~~~~~~'] },
+    terrain: { width: 7, height: 5, rows: HZ(['t.....t', '.......', '...t...', '.......', '~~~~~~~'], [[5, 2, 'w']]) },
     station: { x: 2, y: 1 },
     vistas: [{ x: 5, y: 4 }],
     budget: 120,
@@ -60,7 +67,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'Hilltop Picnic',
     tagline: 'Rise over the picnic hill without rattling anyone.',
     mood: 'day',
-    terrain: { width: 7, height: 5, rows: ['.......', '.......', '...^^..', '..t....', '~~~~~~~'] },
+    terrain: { width: 7, height: 5, rows: HZ(['.......', '.......', '...^^..', '..t....', '~~~~~~~'], [[5, 2, '!'], [1, 3, 'g']]) },
     station: { x: 1, y: 1 },
     vistas: [{ x: 3, y: 0 }, { x: 4, y: 4 }],
     budget: 175,
@@ -75,7 +82,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'Bridge Festival',
     tagline: 'Cross the river only where the festival bridges stand.',
     mood: 'festival',
-    terrain: { width: 7, height: 5, rows: ['.......', '=~~~~~=', '.......', '.......', '..t.t..'] },
+    terrain: { width: 7, height: 5, rows: HZ(['.......', '=~~~~~=', '.......', '.......', '..t.t..'], [[2, 3, '!'], [4, 3, 'w']]) },
     station: { x: 2, y: 0 },
     vistas: [{ x: 3, y: 1 }],
     budget: 185,
@@ -90,7 +97,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'Loop Lovers',
     tagline: 'Two thrill seekers who disagree, and one calm friend.',
     mood: 'day',
-    terrain: { width: 7, height: 5, rows: ['.......', '.......', '.......', 't.....t', '~~~~~~~'] },
+    terrain: { width: 7, height: 5, rows: HZ(['.......', '.......', '.......', 't.....t', '~~~~~~~'], [[1, 2, 'g'], [5, 2, '!'], [3, 3, 'w']]) },
     station: { x: 2, y: 1 },
     vistas: [{ x: 3, y: 4 }],
     budget: 210,
@@ -105,7 +112,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'Lantern Night',
     tagline: 'A narrow lantern walk. Speed is capped at 4 tonight.',
     mood: 'night',
-    terrain: { width: 7, height: 4, rows: ['.......', '.......', '.......', '~~~~~~~'] },
+    terrain: { width: 7, height: 4, rows: HZ(['.......', '.......', '.......', '~~~~~~~'], [[3, 1, 'w'], [0, 0, '!']]) },
     station: { x: 2, y: 0 },
     vistas: [{ x: 4, y: 3 }],
     budget: 165,
@@ -120,7 +127,7 @@ export const CHALLENGES: Challenge[] = [
     name: 'All Together',
     tagline: 'A short inventory and everyone wants something.',
     mood: 'golden',
-    terrain: { width: 7, height: 5, rows: ['......t', '.......', '.t.....', '.......', '~~~~~~~'] },
+    terrain: { width: 7, height: 5, rows: HZ(['......t', '.......', '.t.....', '.......', '~~~~~~~'], [[2, 0, '!'], [4, 0, 'g'], [3, 2, 'w']]) },
     station: { x: 2, y: 1 },
     vistas: [{ x: 4, y: 4 }],
     budget: 150,
@@ -128,6 +135,38 @@ export const CHALLENGES: Challenge[] = [
     limits: STD_LIMITS,
     riders: [RIDERS.iris, RIDERS.priya, RIDERS.maya],
     witness: W('01T111B131F141F151T202D052F203T013C323F333F343V353T3'),
+  },
+  {
+    id: 'red-rock-gorge',
+    number: 8,
+    name: 'Red Rock Gorge',
+    tagline: 'A gorge splits the park. Bridge it twice, mind the rocks.',
+    mood: 'day',
+    biome: 'canyon',
+    terrain: { width: 7, height: 5, rows: ['#..g...', '.......', '......!', 'vvvvv..', '#.....#'] },
+    station: { x: 2, y: 1 },
+    vistas: [{ x: 3, y: 4 }],
+    budget: 200,
+    inventory: { lift: 2, drop: 2, loop: 1, scenic: 2, brake: 2 },
+    limits: STD_LIMITS,
+    riders: [RIDERS.zara, RIDERS.ada, RIDERS.felix],
+    witness: W('01T111B131C141C151T202D052F203T013B323D333V343F353T3'),
+  },
+  {
+    id: 'dust-devil-mesa',
+    number: 9,
+    name: 'Dust Devil Mesa',
+    tagline: 'Gusts on the flats, a mesa in the middle, and riders who want it all.',
+    mood: 'sunset',
+    biome: 'canyon',
+    terrain: { width: 7, height: 5, rows: ['..g....', '.....^.', '.v..^^.', '.v.!...', '#v#..g#'] },
+    station: { x: 2, y: 1 },
+    vistas: [{ x: 6, y: 0 }],
+    budget: 200,
+    inventory: { lift: 2, drop: 2, loop: 1, scenic: 2, brake: 2 },
+    limits: STD_LIMITS,
+    riders: [RIDERS.rafa, RIDERS.nia, RIDERS.omar],
+    witness: W('40T150F160T201T111B131F141T361C202D012T122F332F342F352F362T303T013T3'),
   },
 ];
 
@@ -164,7 +203,9 @@ export function challengeForDay(day: number): Challenge {
   if (!base) throw new Error('no challenges');
   if (n <= CHALLENGES.length) return base;
   const r = rng(n * 2654435761);
-  const pool = [...RIDER_POOL];
+  // Riders who want hazards only visit parks that have enough of them.
+  const hazardCells = base.terrain.rows.join('').replace(/[^!gwv]/g, '').length;
+  const pool = RIDER_POOL.filter((rd) => rd.wishes.every((wi) => wi.metric !== 'hazards' || hazardCells >= wi.value + 1));
   const riders = [];
   for (let i = 0; i < 3; i++) {
     const idx = Math.floor(r() * pool.length);
@@ -196,4 +237,4 @@ export function publicChallenge(ch: Challenge): Challenge {
 }
 
 export const challengeLabel = (ch: Challenge): string =>
-  `${ch.name} #${String(ch.number).padStart(3, '0')}`;
+  ch.number > 0 ? `${ch.name} #${String(ch.number).padStart(3, '0')}` : ch.name;

@@ -11,6 +11,8 @@ export type Platform = {
   share(text: string, challengeId: string, ev?: Event): Promise<string>;
   /** Optional: open the community / subscribe. */
   openCommunity?(): void;
+  /** Optional: publish a player-made park (Reddit creates a post). */
+  publishPark?(code: string): Promise<{ ok: boolean; message: string; url?: string }>;
   /** Label for the share button. */
   shareLabel: string;
 };

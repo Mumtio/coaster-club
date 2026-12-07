@@ -105,3 +105,36 @@ test('day numbering starts at the epoch', () => {
   assert.equal(dayNumberFor(EPOCH_UTC + 86_400_000 * 3 + 5), 4);
   assert.equal(dayNumberFor(EPOCH_UTC - 1), 1);
 });
+
+test('hazard cells enforce their rules', () => {
+  // A small park: station at (1,1) facing east, a hazard on the cell ahead.
+  const park = (cell: string) => ({ ...river, terrain: { width: 4, height: 3, rows: ['....', `..${cell}.`, '....'] }, station: { x: 1, y: 1 }, vistas: [] });
+  const step: Route = [{ x: 2, y: 1, type: 'straight', rot: 1 }];
+  assert.equal(evaluate(park('!'), step).error?.code, 'rockfall'); // speed 2 is too slow under rocks
+  assert.equal(evaluate(park('w'), step).error?.code, 'open'); // speed 2 is fine on worn rails
+  assert.equal(evaluate(park('g'), [{ x: 2, y: 1, type: 'lift', rot: 1 }]).error?.code, 'gust'); // no raised track in gusts
+  assert.equal(evaluate(park('g'), step).error?.code, 'open');
+  assert.equal(evaluate(park('v'), step).error?.code, 'chasm'); // a gorge needs raised track
+});
+
+test('canyon days score below 100 and count hazards', () => {
+  for (const id of ['red-rock-gorge', 'dust-devil-mesa']) {
+    const ch = challengeById(id)!;
+    const ev = evaluate(ch, ch.witness);
+    assert.ok(ev.valid && ev.score < 100, id);
+    assert.ok(ev.stats.hazards >= 1, `${id} witness rides through a hazard`);
+  }
+});
+
+test('custom park codes round-trip and reject bad or unsolvable parks', async () => {
+  const { encodePark, decodePark } = await import('../src/shared/core/custom');
+  const code = encodePark(river);
+  const back = decodePark(code);
+  assert.ok(back, 'river run round-trips');
+  assert.deepEqual(back!.terrain.rows, river.terrain.rows);
+  assert.equal(evaluate(back!, back!.witness).score, evaluate(river, river.witness).score);
+  assert.equal(decodePark(encodePark({ ...river, witness: [] })), null, 'no witness: unsolvable, rejected');
+  assert.equal(decodePark('not-a-code'), null);
+  assert.equal(decodePark(encodePark({ ...river, budget: 5000 })), null, 'budget out of range');
+  assert.equal(decodePark(encodePark({ ...river, terrain: { ...river.terrain, rows: river.terrain.rows.map((r) => r.replace('.', 'X')) } })), null, 'bad legend');
+});

@@ -1,6 +1,7 @@
 // Standalone web host: the original Coaster Club release.
 // Daily challenge by UTC date, drafts/results/streak in localStorage.
-import { challengeForDay, dayNumberFor, publicChallenge, utcDateString, challengeById } from '../../shared/core/challenges';
+import { decodePark } from '../../shared/core/custom';
+import { challengeForDay, dayNumberFor, publicChallenge, utcDateString, challengeById, CHALLENGES } from '../../shared/core/challenges';
 import { decodeRoute } from '../../shared/core/codec';
 import { evaluate } from '../../shared/core/engine';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
@@ -34,12 +35,16 @@ export function createLocalPlatform(): Platform {
   // ?day=N replays an earlier puzzle (never a future one).
   const asked = Number(new URLSearchParams(location.search).get('day'));
   const today = dayNumberFor(now);
-  const day = Number.isInteger(asked) && asked >= 1 && asked <= Math.max(today, 7) ? asked : today;
+  const day = Number.isInteger(asked) && asked >= 1 && asked <= Math.max(today, CHALLENGES.length) ? asked : today;
+  // ?park=CODE plays a player-made park (validated: it must be solvable).
+  const parkCode = new URLSearchParams(location.search).get('park');
+  const custom = parkCode ? decodePark(parkCode) : null;
+  const byId = (id: string) => challengeById(id) ?? (custom && custom.id === id ? custom : null);
   return {
     kind: 'web',
     shareLabel: 'Copy result',
     async init(): Promise<InitResponse> {
-      const ch = challengeForDay(day);
+      const ch = custom ?? challengeForDay(day);
       const official = get<OfficialResult | null>(`result:${ch.id}`, null);
       const streak = get<{ last: string; n: number; best: number }>('streak', { last: '', n: 0, best: 0 });
       const today = utcDateString(now);
@@ -62,7 +67,7 @@ export function createLocalPlatform(): Platform {
       };
     },
     async submit(challengeId, route) {
-      const ch = challengeById(challengeId);
+      const ch = byId(challengeId);
       const r = decodeRoute(route);
       if (!ch || !r) return { type: 'submit', ok: false, message: 'Unknown challenge or route.' };
       const existing = get<OfficialResult | null>(`result:${ch.id}`, null);

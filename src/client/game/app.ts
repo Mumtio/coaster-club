@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
 import { challengeLabel } from '../../shared/core/challenges';
 import { decodeRoute, encodeRoute } from '../../shared/core/codec';
-import { evaluate, scoreRiders, statsOf, cellKind } from '../../shared/core/engine';
+import { evaluate, scoreRiders, statsOf, cellKind, HAZARDS, isHazard, type HazardKind } from '../../shared/core/engine';
 import { BUILD_ORDER, PIECES } from '../../shared/core/pieces';
 import type { BuildPiece, Challenge, Dir, Evaluation, Rider, RiderResult, Route, TileTrace, WishResult } from '../../shared/core/types';
 import type { Platform } from '../platform/types';
@@ -11,11 +11,15 @@ import { Audio } from './audio';
 import { Builder } from './builder';
 import { ICON, pieceIcon } from './icons';
 import { portraitSVG } from './portrait';
-import { explainWish, moodFor, reactionAt, type Mood } from './reactions';
-import { GameScene, detectQuality } from './scene';
-import { crashPlan, type Failure, type RideEvent } from './physics';
+import { renderThumbs } from './thumbs';
+import { ParkEditor } from './editor';
+import { glyphURL } from './hazards';
+import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
+import { explainWish, moodFor, reactionAt, viewSpots, type Mood } from './reactions';
+import { GameScene, detectQuality, type RideOptions } from './scene';
+import { crashPlan, type CrashPlan, type Failure, type RideEvent } from './physics';
 
-type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay';
+type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay' | 'editor';
 
 const LS_SEEN = 'coasterclub:v1:seen';
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -47,6 +51,12 @@ function countdown(ms: number) {
 export class App {
   private root: HTMLElement;
   private ch!: Challenge;
+  /** Today's park, kept while the player edits or tests their own. */
+  private dayCh!: Challenge;
+  private dayRoute: Route = [];
+  private editor: ParkEditor | null = null;
+  private editDraft: Challenge | null = null;
+  private testingPark = false;
   private init!: InitResponse;
   private builder!: Builder;
   private scene!: GameScene;
@@ -61,7 +71,6 @@ export class App {
   private errorCell: { x: number; y: number } | null = null;
   private official: OfficialResult | null = null;
   private lastEval: Evaluation | null = null;
-  private lastTele: { top: number; peak: number; low: number; air: number } | null = null;
   private bubbles: { el: HTMLElement; car: number; until: number }[] = [];
   private replayOf: string | null = null;
   private els: Record<string, HTMLElement> = {};
@@ -80,6 +89,7 @@ export class App {
       return;
     }
     this.ch = this.init.challenge;
+    this.dayCh = this.ch;
     this.official = this.init.official;
     this.builder = new Builder(this.ch);
     this.buildDOM();
@@ -112,14 +122,17 @@ export class App {
         <header class="topbar">
           <div class="brand"><span class="brand-mark">${pieceIcon('loop')}</span><span class="brand-name">Coaster Club</span><span class="brand-sep">/</span><span class="brand-ch">${esc(challengeLabel(ch))}</span></div>
           <div class="top-actions">
+            <button class="btn ghost small" id="btn-editpark" hidden>${ICON.back} Edit park</button>
             <div class="coins" id="coins" aria-live="polite"></div>
             <button class="icon-btn" id="btn-board" aria-label="Leaderboard">${ICON.trophy}</button>
             <button class="icon-btn" id="btn-help" aria-label="How to play">${ICON.help}</button>
+            <button class="icon-btn" id="btn-music" aria-label="${this.audio.musicOn ? 'Turn music off' : 'Turn music on'}">${this.audio.musicOn ? ICON.music : ICON.musicOff}</button>
             <button class="icon-btn" id="btn-mute" aria-label="Mute sound">${this.audio.muted ? ICON.mute : ICON.sound}</button>
           </div>
         </header>
         <aside class="riders" id="riders" aria-label="Passengers"></aside>
         <div class="hint" id="hint" role="status" aria-live="polite"></div>
+        <div class="editor-host" id="editor" hidden></div>
         <footer class="toolbar" id="toolbar">
           <div class="palette" id="palette" role="toolbar" aria-label="Track pieces"></div>
           <div class="actions">
@@ -144,7 +157,7 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-board', 'btn-help', 'btn-mute'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
       this.els[id] = q(id);
   }
 
@@ -152,6 +165,7 @@ export class App {
     this.phase = p;
     this.root.querySelector('.app')?.setAttribute('data-phase', p);
     this.els.ridehud!.hidden = !(p === 'ride' || p === 'replay');
+    this.audio.setMusicLevel(p === 'ride' || p === 'replay' ? 0.4 : 1);
     this.layout();
   }
 
@@ -220,6 +234,12 @@ export class App {
       this.scene.setRideView(next);
       this.updateCameraBtn();
     });
+    on('btn-editpark', () => this.openEditor());
+    on('btn-music', () => {
+      this.audio.setMusic(!this.audio.musicOn);
+      this.els['btn-music']!.innerHTML = this.audio.musicOn ? ICON.music : ICON.musicOff;
+      this.els['btn-music']!.setAttribute('aria-label', this.audio.musicOn ? 'Turn music off' : 'Turn music on');
+    });
     on('btn-mute', () => {
       this.audio.setMuted(!this.audio.muted);
       this.els['btn-mute']!.innerHTML = this.audio.muted ? ICON.mute : ICON.sound;
@@ -249,6 +269,11 @@ export class App {
   }
 
   private onTap(cx: number, cy: number) {
+    if (this.phase === 'editor') {
+      const c = this.scene.pickCell(cx, cy);
+      if (c && this.editor?.paint(c.x, c.y)) this.audio.click(0.9);
+      return;
+    }
     if (this.phase !== 'build') return;
     const c = this.scene.pickCell(cx, cy);
     if (!c) {
@@ -291,6 +316,10 @@ export class App {
     this.selected = c;
     this.audio.click();
     this.showDelta(c, before, this.predict(this.builder.route));
+    if (this.tool === 'scenic' && !viewSpots(this.ch).some((v) => v.x === c.x && v.y === c.y))
+      this.toast('No view from here. Scenic only counts right beside an eye marker (glowing cells).', 'bad', 3600);
+    const hk = cellKind(this.ch, c.x, c.y);
+    if (isHazard(hk)) this.toast(`${HAZARDS[hk].name}: ${HAZARDS[hk].rule}`, 'info', 3800);
     this.markSeen();
   }
 
@@ -331,7 +360,7 @@ export class App {
     this.errorCell = null;
     this.highlight = [];
     if (this.scene) this.scene.setRoute(this.builder.route, this.builder.ev);
-    this.platform.saveDraft(this.ch.id, encodeRoute(this.builder.route));
+    if (this.ch.id !== 'custom-draft' && this.ch.id !== 'custom-edit') this.platform.saveDraft(this.ch.id, encodeRoute(this.builder.route));
     this.renderCoins();
     this.renderPalette();
     this.renderRiders();
@@ -347,7 +376,7 @@ export class App {
   /** Predicted rider scores from the current (possibly unfinished) route. */
   private predict(route: Route): RiderResult[] {
     const ev = route === this.builder.route ? this.builder.ev : evaluate(this.ch, route);
-    return scoreRiders(this.ch, statsOf(ev.trace, route));
+    return scoreRiders(this.ch, statsOf(ev.trace, route, this.ch));
   }
 
   private renderCoins() {
@@ -411,7 +440,7 @@ export class App {
         <div class="bar"><i style="width:${rr.score}%"></i></div>
         <ul class="wishes">${rr.wishes.map((w) => this.wishLi(w, closed || final)).join('')}</ul>`;
       card.addEventListener('click', () => {
-        const cells = rr.wishes.flatMap((w) => explainWish(this.builder.ev, w).cells.map((c) => ({ ...c, good: w.met })));
+        const cells = rr.wishes.flatMap((w) => explainWish(this.builder.ev, w, this.ch).cells.map((c) => ({ ...c, good: w.met })));
         this.highlight = cells;
         this.updateMarkers();
         if (!cells.length) this.toast(`${r.name}: ${rr.wishes.map((w) => `${w.met ? '✓' : '✗'} ${w.wish.label}`).join(' · ')}`, 'info', 3200);
@@ -471,7 +500,7 @@ export class App {
     const ev = evaluate(this.ch, trial);
     const t = ev.trace.tiles.find((tt) => tt.x === c.x && tt.y === c.y) ?? this.looseTile(c.x, c.y, this.tool, rot);
     const before = this.predict(this.builder.route);
-    const after = scoreRiders(this.ch, statsOf(ev.trace, trial));
+    const after = scoreRiders(this.ch, statsOf(ev.trace, trial, this.ch));
     const worse = after.some((a, i) => a.score < (before[i]?.score ?? 0));
     const expensive = PIECES[this.tool].cost >= 22;
     this.scene.setGhost(t, why ? 'bad' : worse || expensive ? 'warn' : 'ok');
@@ -532,6 +561,8 @@ export class App {
       if (o && !this.builder.at(o.x, o.y)) hints.push({ x: o.x, y: o.y, strong: true });
       const b = this.builder.backEnd();
       if (b && !(o && o.x === b.x && o.y === b.y) && this.builder.route.length > 2) hints.push({ x: b.x, y: b.y });
+      // Holding Scenic: glow the cells beside eye markers, where it counts as a view.
+      if (this.tool === 'scenic') for (const c of viewSpots(this.ch)) if (!this.builder.at(c.x, c.y)) hints.push({ ...c, strong: true });
     }
     const err = this.errorCell ?? (ev.error && ev.error.code !== 'open' && ev.error.x !== undefined ? { x: ev.error.x, y: ev.error.y! } : null);
     this.scene.setMarkers({
@@ -586,13 +617,13 @@ export class App {
       }
     })();
     const stats = [
-      init.players ? `<span><b>${init.players}</b> builder${init.players === 1 ? '' : 's'} today</span>` : `<span>Be the first builder today</span>`,
+      init.players ? `<span><b>${init.players}</b> builder${init.players === 1 ? '' : 's'} today</span>` : '',
       top ? `<span>Top score <b>${top.score}</b></span>` : '',
       init.streak ? `<span class="streak">${ICON.flame}<b>${init.streak}</b>-day streak</span>` : '',
     ].filter(Boolean).join('');
     const ov = this.overlay(`
       <div class="card intro">
-        <div class="kicker">Daily puzzle · ${fmtDate(init.dateUTC)}</div>
+        <div class="kicker">${ch.number > 0 ? `Daily puzzle · ${fmtDate(init.dateUTC)}` : 'Player-made park'}</div>
         <h1>${esc(challengeLabel(ch))}</h1>
         <p class="lede">${esc(ch.tagline)} Build one circuit from the station and back, within <b>${ch.budget} coins</b>.</p>
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, 'neutral', undefined, true, i)).join('')}</div>
@@ -600,15 +631,20 @@ export class App {
           <div class="stats">${stats}</div>
           <div class="intro-btns">
             ${off ? `<button class="btn ghost" id="intro-result">Your ride: <b>${off.score}</b>${off.rank ? ` · #${off.rank}` : ''}</button>` : ''}
-            <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : firstTime ? 'Start building' : 'Build today’s ride'}</button>
+            ${this.testingPark ? '' : `<button class="btn ghost" id="intro-make">${ICON.edit} Make a park</button>`}
+            <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : ch.number === 0 ? 'Play this park' : firstTime ? 'Start building' : 'Build today’s ride'}</button>
           </div>
         </div>
-        <p class="fineprint">Score = 0.6 × average + 0.4 × lowest rider. Test as often as you like; only your first submission is ranked.</p>
       </div>`);
     ov.querySelector('#intro-go')?.addEventListener('click', () => {
       this.audio.unlock();
       this.closeOverlay();
       this.enterBuild();
+    });
+    ov.querySelector('#intro-make')?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.closeOverlay();
+      this.openEditor();
     });
     ov.querySelector('#intro-result')?.addEventListener('click', () => {
       this.audio.unlock();
@@ -616,6 +652,118 @@ export class App {
       this.enterBuild();
       if (this.official) this.showSubmitted(this.official, this.init.streak, this.init.bestStreak, true);
     });
+  }
+
+  // ---------- Level maker ----------
+  /** Swap the park being played (editor, play-test, back to today). */
+  private swapChallenge(ch: Challenge) {
+    this.ch = ch;
+    this.builder = new Builder(ch);
+    this.builder.onChange(() => this.onRouteChange());
+    this.highlight = [];
+    this.selected = null;
+    this.errorCell = null;
+    this.scene.setChallenge(ch);
+    this.onRouteChange();
+    this.scene.setRoute(this.builder.route, this.builder.ev, false);
+    const label = this.root.querySelector('.brand-ch');
+    if (label) label.textContent = ch.id === 'custom-edit' ? 'Park maker' : ch.id === 'custom-draft' ? `${ch.name} (test)` : challengeLabel(ch);
+    this.renderPalette();
+    this.renderRiders();
+  }
+
+  private openEditor() {
+    if (this.phase === 'ride' || this.phase === 'replay') return;
+    this.closeOverlay();
+    if (!this.testingPark) this.dayRoute = this.builder.route.map((p) => ({ ...p }));
+    this.testingPark = false;
+    this.els['btn-editpark']!.hidden = true;
+    const draft = this.editDraft ?? blankPark(this.dayCh);
+    this.setPhase('editor');
+    this.swapChallenge(draft);
+    this.scene.setBuildMode(true);
+    const host = this.els.editor!;
+    host.hidden = false;
+    this.editor = new ParkEditor(host, draft, {
+      change: (c) => {
+        this.editDraft = c;
+        this.swapChallenge(c);
+        this.scene.setBuildMode(true);
+      },
+      test: (c) => this.testPark(c),
+      exit: () => this.exitEditor(),
+      toast: (m, k) => this.toast(m, k ?? 'info'),
+    });
+    this.toast('Pick a brush, then tap cells. Tap again to clear.', 'info', 3200);
+  }
+
+  private testPark(c: Challenge) {
+    this.editDraft = c;
+    this.els.editor!.hidden = true;
+    this.editor = null;
+    this.testingPark = true;
+    this.els['btn-editpark']!.hidden = false;
+    this.swapChallenge({ ...c, id: 'custom-draft' });
+    this.enterBuild();
+    this.toast('Prove your park can be done: build a full circuit and test-ride it. Then publish.', 'info', 4200);
+  }
+
+  private exitEditor() {
+    this.els.editor!.hidden = true;
+    this.editor = null;
+    this.testingPark = false;
+    this.els['btn-editpark']!.hidden = true;
+    this.swapChallenge(this.dayCh);
+    this.builder.load(this.dayRoute);
+    this.scene.setRoute(this.builder.route, this.builder.ev, false);
+    this.enterBuild();
+  }
+
+  /** Publish the play-tested park: the creator's route proves it's solvable. */
+  private async publishPark(btn: HTMLButtonElement) {
+    const park = { ...this.ch, witness: this.builder.route.map((p) => ({ ...p })) };
+    const code = encodePark(park);
+    if (!decodePark(code)) {
+      this.toast('This park can’t be published yet: the circuit must be complete and valid.', 'bad', 3600);
+      return;
+    }
+    btn.disabled = true;
+    let link: string;
+    let msg: string;
+    try {
+      if (this.platform.publishPark) {
+        const r = await this.platform.publishPark(code);
+        link = r.url ?? '';
+        msg = r.message;
+      } else {
+        link = `${location.origin}${location.pathname}?park=${code}`;
+        msg = 'Share this link. Anyone who opens it plays your park.';
+        try {
+          await navigator.clipboard.writeText(link);
+          msg = 'Link copied! Anyone who opens it plays your park.';
+        } catch {
+          /* clipboard blocked: the link is shown below */
+        }
+      }
+    } catch (e) {
+      btn.disabled = false;
+      this.toast(e instanceof Error ? e.message : 'Could not publish.', 'bad', 3600);
+      return;
+    }
+    this.audio.fanfare(1);
+    const ov = this.overlay(`
+      <div class="card publish">
+        <div class="kicker">Park published</div>
+        <h2>${esc(park.name)}</h2>
+        <p class="lede">${esc(msg)}</p>
+        ${link ? `<input class="pub-link" readonly value="${esc(link)}" aria-label="Park link">` : ''}
+        <div class="result-btns">
+          <button class="btn ghost" id="pub-edit">${ICON.edit} Keep editing</button>
+          ${link ? `<a class="btn primary" href="${esc(link)}" target="_blank" rel="noopener">Open it</a>` : ''}
+        </div>
+      </div>`, 'results-ov');
+    ov.querySelector<HTMLInputElement>('.pub-link')?.addEventListener('focus', (e) => (e.target as HTMLInputElement).select());
+    ov.querySelector('#pub-edit')?.addEventListener('click', () => this.openEditor());
   }
 
   private enterBuild() {
@@ -691,7 +839,6 @@ export class App {
         onEnd: () => {
           this.audio.setRumble(0);
           this.clearBubbles();
-          this.captureTele();
           if (replay) this.endReplay();
           else this.showResults(ev);
         },
@@ -703,14 +850,15 @@ export class App {
   }
 
   /** Crash test: ride the broken route with physics, then explain what failed. */
-  private crashTest(ev: Evaluation, plan: { tiles: TileTrace[]; closed: boolean }, slowAt?: number) {
+  private crashTest(ev: Evaluation, plan: CrashPlan, slowAt?: number) {
     this.selected = null;
     this.hover = null;
     this.scene.setGhost(null);
     this.setPhase('ride');
     const tiles = plan.tiles;
-    const opts: { closed: boolean; slowAt?: number } = { closed: plan.closed };
+    const opts: RideOptions = { closed: plan.closed };
     if (slowAt !== undefined) opts.slowAt = slowAt;
+    if (plan.hazard) opts.hazard = plan.hazard;
     if (slowAt === undefined) this.toast('Crash test — this route breaks a rule. Watch what happens.', 'bad', 2600);
     this.scene.startRide(
       tiles,
@@ -738,8 +886,15 @@ export class App {
       this.scene.train?.setMood(i, 'nervous');
       if (i === 0) this.bubble(i, text, r.name, 'nervous');
     });
-    if (e.type === 'derail') {
-      this.audio.thud();
+    const hz = this.scene.telemetry?.failure?.kind;
+    if (e.type === 'impact' && (hz === 'rockfall' || hz === 'gust' || hz === 'worn' || hz === 'chasm')) {
+      if (hz === 'rockfall') this.audio.rockfall();
+      else if (hz === 'gust') this.audio.gust();
+      else if (hz === 'worn') this.audio.snap();
+      this.audio.crash();
+      say(hz === 'rockfall' ? '😱 Rocks!' : hz === 'gust' ? '😱 The wind!' : hz === 'worn' ? '😱 The rail snapped!' : '😱 There’s no track!');
+    } else if (e.type === 'derail') {
+      this.audio.crash();
       this.audio.error();
       say('😱 We’re off the rails!');
     } else if (e.type === 'impact') this.audio.thud();
@@ -753,16 +908,10 @@ export class App {
     }
   }
 
-  private captureTele() {
-    const t = this.scene.telemetry;
-    if (!t) return;
-    this.lastTele = { top: t.top, peak: t.peakUp, low: t.minUp, air: Math.max(...t.airtime) };
-  }
-
-  private showFailure(f: Failure, ev: Evaluation, plan: { tiles: TileTrace[]; closed: boolean }) {
+  private showFailure(f: Failure, ev: Evaluation, plan: CrashPlan) {
     this.setPhase('results');
     const kmh = (v: number) => Math.round(v * 3.6);
-    const title = f.kind === 'rollback' ? 'Rollback' : f.kind === 'buffer' ? 'Station overrun' : 'Derailment';
+    const title = ({ rollback: 'Rollback', buffer: 'Station overrun', rockfall: 'Hit by falling rocks', gust: 'Blown off the rails', worn: 'Rail snapped', chasm: 'Fell into the gorge' } as Record<string, string>)[f.kind] ?? 'Derailment';
     const load = f.demand > 0
       ? `<div class="loadbar" role="img" aria-label="Load ${f.demand.toFixed(0)} kilonewtons against a rating of ${f.rating.toFixed(0)}">
           <div class="loadbar-fill" style="width:${Math.min(100, (f.demand / Math.max(f.demand, f.rating)) * 100).toFixed(0)}%"></div>
@@ -882,24 +1031,18 @@ export class App {
   // ---------- Results ----------
   private showResults(ev: Evaluation) {
     this.setPhase('results');
-    this.audio.chime();
+    this.audio.fanfare(ev.score / 100);
     const ch = this.ch;
     ev.riders.forEach((r, i) => this.scene.train?.setMood(i, moodFor(r.score)));
-    const scores = ev.riders.map((r) => r.score);
-    const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
     const off = this.official;
-    const canSubmit = !off;
-    const tele = this.lastTele;
+    const canSubmit = !off && !this.testingPark;
     const ov = this.overlay(`
       <div class="card results">
         <div class="kicker">Ride report · ${esc(challengeLabel(ch))}</div>
         <div class="score-row">
           <div class="big-score" aria-label="Score ${ev.score} out of 100"><span id="count">0</span><small>/100</small></div>
           <div class="score-meta">
-            <div>0.6 × average <b>${mean.toFixed(1)}</b> + 0.4 × lowest <b>${ev.minRider}</b></div>
             <div>${ICON.coin} <b>${ev.stats.cost}</b> / ${ch.budget} coins · ${ev.stats.length} tiles · top speed ${ev.stats.peakSpeed}</div>
-            ${tele ? `<div class="muted tele-line">Simulated: ${Math.round(tele.top * 3.6)} km/h peak · ${tele.peak.toFixed(1)} G to ${tele.low.toFixed(1)} G · ${tele.air.toFixed(1)} s airtime</div>` : ''}
-            ${off ? `<div class="muted">Practice run — your official score is <b>${off.score}</b>.</div>` : `<div class="muted">Test as often as you like. Only your first submission is ranked.</div>`}
           </div>
         </div>
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, moodFor(ev.riders[i]!.score), ev.riders[i], true, i)).join('')}</div>
@@ -907,7 +1050,7 @@ export class App {
         <div class="result-btns">
           <button class="btn ghost" id="res-edit">${ICON.back} Keep editing</button>
           <button class="btn ghost" id="res-replay">${ICON.play} Watch again</button>
-          ${canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
+          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
         </div>
       </div>`, 'results-ov');
     this.countUp(ov.querySelector('#count')!, ev.score);
@@ -917,7 +1060,7 @@ export class App {
         const wi = Number(li.dataset.w ?? 0);
         const wr = ev.riders[ri]?.wishes[wi];
         if (!wr) return;
-        const ex = explainWish(ev, wr);
+        const ex = explainWish(ev, wr, ch);
         ov.querySelector('#explain')!.textContent = `${ch.riders[ri]?.name}: ${ex.hint}`;
         this.highlight = ex.cells.map((c) => ({ ...c, good: wr.met }));
         this.scene.setBuildMode(true);
@@ -941,6 +1084,7 @@ export class App {
       this.runRide(ev, false);
     });
     ov.querySelector('#res-submit')?.addEventListener('click', (e) => void this.submit(e.currentTarget as HTMLButtonElement));
+    ov.querySelector('#res-publish')?.addEventListener('click', (e) => void this.publishPark(e.currentTarget as HTMLButtonElement));
     ov.querySelector('#res-board')?.addEventListener('click', () => void this.showLeaderboard());
   }
 
@@ -1085,20 +1229,46 @@ export class App {
   private showHelp() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     const prev = this.phase;
-    const rows = (['station', ...BUILD_ORDER] as const)
-      .map((t) => `<tr><td>${pieceIcon(t)}</td><td><b>${PIECES[t].name}</b></td><td>${PIECES[t].cost}</td><td>${esc(PIECES[t].blurb)}</td></tr>`)
-      .join('');
+    const ch = this.ch;
+    const th = renderThumbs(ch, BUILD_ORDER);
+    const pic = (t: keyof typeof th, alt: string, fallback: string) =>
+      th[t] ? `<img src="${th[t]}" alt="${esc(alt)}" width="168" height="112" decoding="async">` : `<div class="hp-svg">${fallback}</div>`;
+    // One short rule per piece, as chips: speed in, speed out, height.
+    const RULE: Record<BuildPiece, string[]> = {
+      straight: ['Keeps speed'],
+      turn: ['In ≤ 4'],
+      lift: ['⬆ 1', 'Speed → 2'],
+      drop: ['⬇ 1', 'Speed +2'],
+      loop: ['In ≥ 3', 'Speed −1'],
+      scenic: [`${ICON.eye} by eye`],
+      brake: ['Speed → 2'],
+    };
+    const eyeBadge = `<span class="hp-eye" aria-hidden="true"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="7" ry="4.4" fill="#fffaf0"/><circle cx="12" cy="12" r="2.6" fill="#17332d"/></svg></span>`;
+    const pieces = BUILD_ORDER.map(
+      (t) => `<div class="hp-piece">${t === 'scenic' ? eyeBadge : ''}${pic(t, PIECES[t].name, pieceIcon(t))}
+        <div class="hp-name"><b>${PIECES[t].name}</b><span class="hp-cost">${ICON.coin}${PIECES[t].cost}</span></div>
+        <div class="hp-chips">${RULE[t].map((c) => `<span>${c}</span>`).join('')}</div></div>`,
+    ).join('') + `<div class="hp-piece hp-tip">${eyeBadge}<p><b>Views count only right beside an eye marker.</b> Hold Scenic to see the glowing spots.</p></div>`;
+    const loopSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><rect x="8" y="8" width="104" height="64" rx="18" fill="none" stroke="#c4562f" stroke-width="7" stroke-dasharray="0" opacity=".9"/><rect x="8" y="8" width="104" height="64" rx="18" fill="none" stroke="#fbe3c8" stroke-width="1.4" stroke-dasharray="3 4"/><rect x="38" y="60" width="44" height="18" rx="4" fill="#1d3a33"/><text x="60" y="72.5" text-anchor="middle" font-size="9" font-weight="800" fill="#f5efe3">STATION</text><path d="M92 69 l8 0 -4 -5z" fill="#1d3a33"/><path d="M20 69 l8 0 -4 5z" fill="#1d3a33" transform="rotate(180 24 69)"/><text x="104" y="58" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1d3a33">out</text><text x="16" y="58" text-anchor="middle" font-size="8.5" font-weight="700" fill="#1d3a33">in</text></svg>`;
+    const tapSvg = `<svg viewBox="0 0 24 24" class="hp-tap" aria-hidden="true"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11m0-1.5a1.5 1.5 0 0 1 3 0V11m0-.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-.5a6 6 0 0 1-4.6-2.2L4.5 15.6a1.5 1.5 0 0 1 2.3-1.9L9 16" fill="#fffaf0" stroke="#1d3a33" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
     const ov = this.overlay(`
       <div class="card help">
         <div class="kicker">How to play</div>
-        <h2>Build one ride. Make every passenger happy.</h2>
-        <ol class="steps">
-          <li><b>Pick a piece</b>, then tap a cell. Pieces snap to the track automatically; tap a placed piece again (or Rotate) to turn it.</li>
-          <li>Leave from the station's front and loop back into its <b>rear</b>, at ground level and speed 2 or less. Glowing cells show where track can connect.</li>
-          <li><b>Test ride</b> as often as you like, then submit once for the daily leaderboard.</li>
-        </ol>
-        <table class="pieces"><thead><tr><th></th><th>Piece</th><th>Cost</th><th>Rule</th></tr></thead><tbody>${rows}</tbody></table>
-        <p class="fineprint">Speed starts at 2. Scenic pieces count as a vista only beside a viewpoint (eye marker). Score = floor(0.6 × average + 0.4 × lowest rider). Desktop: drag to orbit, right-drag to pan, wheel to zoom, keys 1–7 / R / Del / Ctrl+Z. Touch: drag to pan, pinch to zoom and rotate. The speed scale is a fictional game value.</p>
+        <h2>Build a ride. Please all three riders.</h2>
+        <div class="hp-steps">
+          <div class="hp-step"><div class="hp-vis">${pic('turn', 'A turn piece', pieceIcon('turn'))}${tapSvg}</div><i>1</i><p><b>Pick a piece.</b> Tap a glowing cell.</p></div>
+          <div class="hp-step"><div class="hp-vis">${loopSvg}</div><i>2</i><p><b>Close the circuit.</b> Out the front, back in the rear, slowly.</p></div>
+          <div class="hp-step"><div class="hp-vis">${pic('car', 'A coaster car with a rider', ICON.train)}</div><i>3</i><p><b>Test free.</b> Submit once a day.</p></div>
+        </div>
+        <div class="hp-sec">Pieces <span>Speed starts at 2</span></div>
+        <div class="hp-pieces">${pieces}</div>
+        <div class="hp-sec">Hazards <span>Striped cells. Obey the rule or crash.</span></div>
+        <div class="hp-hazards">${(Object.keys(HAZARDS) as HazardKind[]).map((k) => `<div class="hp-hz"><img src="${glyphURL(k)}" alt="" width="36" height="36"><div><b>${HAZARDS[k].name}</b><span>${HAZARDS[k].short}</span></div></div>`).join('')}</div>
+        <div class="hp-score">
+          <div class="hp-faces">${ch.riders.map((r) => portraitSVG(r.look, 'happy', 40)).join('')}</div>
+          <p><b>Score</b> = 60% average rider + 40% <b>least happy</b> rider. Leave no one out.</p>
+        </div>
+        <div class="hp-keys"><span><kbd>Drag</kbd> move</span><span><kbd>Pinch</kbd>/<kbd>Wheel</kbd> zoom</span><span><kbd>R</kbd> rotate</span><span><kbd>Del</kbd> remove</span><span><kbd>Ctrl Z</kbd> undo</span></div>
         <div class="result-btns"><button class="btn primary" id="help-close">Got it</button></div>
       </div>`, 'results-ov');
     ov.querySelector('#help-close')?.addEventListener('click', () => {

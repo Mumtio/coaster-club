@@ -33,7 +33,21 @@ const LEGEND: Record<string, CellKind> = {
   t: 'tree',
   '=': 'bridge',
   '^': 'hill',
+  '!': 'rockfall',
+  g: 'gust',
+  w: 'worn',
+  v: 'chasm',
 };
+
+/** Hazard cells: buildable, but each sets a physical rule the train must obey. */
+export const HAZARDS = {
+  rockfall: { name: 'Rockfall', rule: 'Pass at speed 3+ or the rocks hit the train.', short: 'Speed ≥ 3' },
+  gust: { name: 'Gusty gap', rule: 'Keep the track at ground level here, or the wind blows the train off.', short: 'Ground level' },
+  worn: { name: 'Worn rails', rule: 'Cross at speed 2 or less, or a worn rail snaps.', short: 'Speed ≤ 2' },
+  chasm: { name: 'Gorge', rule: 'Raise the track to level 1+ to span the gorge.', short: 'Level ≥ 1' },
+} as const;
+export type HazardKind = keyof typeof HAZARDS;
+export const isHazard = (k: CellKind | null): k is HazardKind => k === 'rockfall' || k === 'gust' || k === 'worn' || k === 'chasm';
 
 export function cellKind(ch: Challenge, x: number, y: number): CellKind | null {
   if (x < 0 || y < 0 || x >= ch.terrain.width || y >= ch.terrain.height) return null;
@@ -196,6 +210,19 @@ export function trace(ch: Challenge, route: Route): TraceResult {
       default:
         break;
     }
+    // Hazard cells: fixed physical rules for today's park.
+    if (kind === 'rockfall' && speed < 3) {
+      return { tiles, closed: false, openEnd: null, error: err('rockfall', `Falling rocks! Pass here at speed 3+ (you have ${speed}).`, nx, ny) };
+    }
+    if (kind === 'gust' && Math.max(h, hOut) > 0) {
+      return { tiles, closed: false, openEnd: null, error: err('gust', 'Strong gusts: track here must stay at ground level.', nx, ny) };
+    }
+    if (kind === 'worn' && Math.max(speed, sOut) > 2) {
+      return { tiles, closed: false, openEnd: null, error: err('worn', `Worn rails snap above speed 2 (you have ${Math.max(speed, sOut)}). Brake first.`, nx, ny) };
+    }
+    if (kind === 'chasm' && Math.min(h, hOut) < 1) {
+      return { tiles, closed: false, openEnd: null, error: err('chasm', 'A gorge: raise the track to level 1+ to span it.', nx, ny) };
+    }
     if (ch.limits.maxSpeed !== undefined && sOut > ch.limits.maxSpeed) {
       return { tiles, closed: false, openEnd: null, error: err('speed-cap', `Today's park limits speed to ${ch.limits.maxSpeed}.`, nx, ny) };
     }
@@ -224,7 +251,7 @@ export function trace(ch: Challenge, route: Route): TraceResult {
   return { tiles, closed: false, openEnd: null, error: err('loop-guard', 'Route is too long.') };
 }
 
-export function statsOf(trace: TraceResult, route: Route): RideStats {
+export function statsOf(trace: TraceResult, route: Route, ch?: Challenge): RideStats {
   const s: RideStats = {
     loops: 0,
     drops: 0,
@@ -237,6 +264,7 @@ export function statsOf(trace: TraceResult, route: Route): RideStats {
     length: trace.tiles.length,
     approachSpeed: START_SPEED,
     cost: routeCost(route),
+    hazards: 0,
   };
   for (const t of trace.tiles) {
     if (t.type === 'loop') s.loops++;
@@ -245,6 +273,7 @@ export function statsOf(trace: TraceResult, route: Route): RideStats {
     if (t.type === 'turn') s.turns++;
     if (t.type === 'brake') s.brakes++;
     if (t.type === 'scenic' && t.vista) s.vistas++;
+    if (ch && isHazard(cellKind(ch, t.x, t.y))) s.hazards++;
     s.peakSpeed = Math.max(s.peakSpeed, t.speedOut);
     s.maxHeight = Math.max(s.maxHeight, t.hIn, t.hOut);
   }
@@ -335,7 +364,7 @@ export function evaluate(ch: Challenge, route: Route): Evaluation {
   if (!error && tr.tiles.length < ch.limits.minTiles) {
     error = err('short', `The ride needs at least ${ch.limits.minTiles} tiles (has ${tr.tiles.length}).`);
   }
-  const stats = statsOf(tr, route);
+  const stats = statsOf(tr, route, ch);
   if (!error && stats.approachSpeed > ch.limits.maxApproachSpeed) {
     const last = tr.tiles[tr.tiles.length - 1];
     error = err(

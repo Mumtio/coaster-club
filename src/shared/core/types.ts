@@ -1,7 +1,7 @@
 // Coaster Club — shared, deterministic game model.
 // Pure data + pure functions only. Used by the browser and by the server.
 
-export const RULES_VERSION = 1;
+export const RULES_VERSION = 2;
 
 /** 0 = north (−y), 1 = east (+x), 2 = south (+y), 3 = west (−x). */
 export type Dir = 0 | 1 | 2 | 3;
@@ -28,7 +28,21 @@ export type PlacedPiece = {
 
 export type Route = PlacedPiece[];
 
-export type CellKind = 'grass' | 'water' | 'rock' | 'tree' | 'bridge' | 'hill';
+export type CellKind =
+  | 'grass'
+  | 'water'
+  | 'rock'
+  | 'tree'
+  | 'bridge'
+  | 'hill'
+  /** Falling rocks: pass at speed 3+ or the train is hit. */
+  | 'rockfall'
+  /** Strong gusts: track must stay at ground level. */
+  | 'gust'
+  /** Worn rails: cross at speed 2 or less or a rail snaps. */
+  | 'worn'
+  /** A gorge: track must be raised (level 1+) to span it. */
+  | 'chasm';
 
 export type Terrain = {
   width: number;
@@ -48,7 +62,9 @@ export type Metric =
   | 'maxHeight'
   | 'length'
   | 'approachSpeed'
-  | 'cost';
+  | 'cost'
+  /** Hazard cells ridden through. */
+  | 'hazards';
 
 export type Op = '>=' | '<=' | '==';
 
@@ -76,8 +92,9 @@ export type RiderLook = {
   skin: string;
   hair: string;
   shirt: string;
-  hairStyle: 'curly' | 'bun' | 'short' | 'long' | 'cap' | 'bob';
+  hairStyle: 'curly' | 'bun' | 'short' | 'long' | 'cap' | 'bob' | 'afro' | 'beanie' | 'mohawk' | 'braids' | 'bald';
   glasses?: boolean;
+  beard?: boolean;
 };
 
 export type Inventory = Partial<Record<BuildPiece, number>>;
@@ -100,6 +117,8 @@ export type Challenge = {
   tagline: string;
   /** Mood used by the renderer: lighting preset. */
   mood: 'day' | 'sunset' | 'golden' | 'festival' | 'night';
+  /** Landscape set the renderer builds. Defaults to the green park. */
+  biome?: 'park' | 'canyon';
   terrain: Terrain;
   station: { x: number; y: number };
   /** Cells that make adjacent scenic pieces count as a vista. */
@@ -141,6 +160,7 @@ export type RideStats = {
   length: number;
   approachSpeed: number;
   cost: number;
+  hazards: number;
 };
 
 export type RouteError = {

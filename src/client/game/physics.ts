@@ -256,7 +256,8 @@ export function flightStep(b: Body, dt: number, g: number, ground: (x: number, z
 }
 
 // ---------- the ride ----------
-export type FailureKind = 'derail-side' | 'derail-up' | 'derail-down' | 'buffer' | 'rollback';
+export type FailureKind = 'derail-side' | 'derail-up' | 'derail-down' | 'buffer' | 'rollback' | 'rockfall' | 'gust' | 'worn' | 'chasm';
+export type HazardFail = 'rockfall' | 'gust' | 'worn' | 'chasm';
 
 export type Failure = {
   kind: FailureKind;
@@ -284,9 +285,12 @@ export type SimOptions = {
   end?: number;
   losses?: Losses;
   ground?: (x: number, z: number) => { y: number; water: boolean };
+  /** Crash test for a hazard rule: fail on this tile in this way. */
+  hazard?: { tile: number; kind: HazardFail };
 };
 
 export class RideSim {
+  private hazard: { tile: number; kind: HazardFail } | null = null;
   readonly track: Track;
   t = 0;
   /** Lead car arc length, metres (not wrapped). */
@@ -317,6 +321,7 @@ export class RideSim {
     this.endS = (opts.end ?? path.length + opts.start) * PHYS.SCALE;
     this.losses = opts.losses ?? { crr: PHYS.CRR, cda: PHYS.CDA };
     this.ground = opts.ground ?? (() => ({ y: 0, water: false }));
+    this.hazard = opts.hazard ?? null;
     for (let i = 0; i < PHYS.CARS; i++) {
       this.g.push({ up: 1, side: 0, fwd: 0 });
       this.airtime.push(0);
@@ -422,6 +427,13 @@ export class RideSim {
       this.v = 0;
     }
 
+    // Hazard crash test: the lead car reaches the middle of the hazard tile.
+    if (this.hazard && !this.failure) {
+      const hz = this.hazard;
+      const p = tr.tileProgress(this.carS(0));
+      if (p.tile === hz.tile && p.u >= (hz.kind === 'chasm' ? 0.35 : 0.5)) return this.hazardFail(hz.kind);
+    }
+
     // Rider G and wheel checks.
     for (let i = 0; i < CARS; i++) {
       const f = tr.frame(this.carS(i));
@@ -508,6 +520,35 @@ export class RideSim {
     this.phase = 'flight';
   }
 
+  /** Act out a hazard rule: the cause is the hazard, not an overloaded wheel. */
+  private hazardFail(kind: HazardFail) {
+    const TEXT: Record<HazardFail, [string, string]> = {
+      rockfall: ['Falling rocks', 'The train crawled under the rockfall too slowly and a boulder struck the lead car. Dash through at speed 3 or more.'],
+      gust: ['Side wind', 'Raised track caught the gust. The wind pushed the cars off the rails. Keep this cell at ground level.'],
+      worn: ['Worn rail', 'The worn rail could not take the speed and snapped under the train. Brake to speed 2 or less first.'],
+      chasm: ['Gorge', 'There was nothing under the track. The train fell into the gorge. Raise the track to level 1 or more.'],
+    };
+    const [component, cause] = TEXT[kind];
+    this.derail('derail-side', 0, 0, 0);
+    this.events.pop(); // replaced by the hazard's own impact event below
+    const f = this.failure!;
+    f.kind = kind;
+    f.component = component;
+    f.cause = cause;
+    // Give each hazard its own way of throwing the cars.
+    const S = PHYS.SCALE;
+    const fr = this.track.frame(this.carS(0));
+    this.bodies.forEach((b, i) => {
+      const k = 1 - i * 0.25;
+      if (kind === 'gust') b.vel = add(b.vel, add(mul(fr.side, 2.2 * k), mul(fr.up, 0.6 * k)));
+      else if (kind === 'rockfall') b.vel = add(mul(b.vel, 0.4), add(mul(fr.side, 1.2 * k), mul(fr.up, -0.8)));
+      else if (kind === 'worn') b.vel = add(mul(b.vel, 0.7), mul(fr.up, -0.4 * k));
+      else b.vel = add(mul(b.vel, 0.6), mul(fr.up, -0.2));
+      void S;
+    });
+    this.events.push({ type: 'impact', car: 0 });
+  }
+
   private stepFlight(dt: number) {
     const gW = PHYS.G / PHYS.SCALE;
     let all = true;
@@ -522,13 +563,15 @@ export class RideSim {
 
 // ---------- crash tests ----------
 /** Rule errors the physics can act out instead of just naming. */
-export const PHYSICAL_ERRORS = new Set(['turn-fast', 'loop-slow', 'approach']);
+export const PHYSICAL_ERRORS = new Set(['turn-fast', 'loop-slow', 'approach', 'rockfall', 'gust', 'worn', 'chasm']);
+export const HAZARD_ERRORS = new Set<string>(['rockfall', 'gust', 'worn', 'chasm']);
 
 /**
  * The tiles a crash-test ride runs on for a physical rule error: the traced
  * chain plus the offending piece. `closed` is true when the whole lap rides.
  */
-export function crashPlan(ch: Challenge, route: Route, ev: Evaluation): { tiles: TileTrace[]; closed: boolean } | null {
+export type CrashPlan = { tiles: TileTrace[]; closed: boolean; hazard?: { tile: number; kind: HazardFail } | undefined };
+export function crashPlan(ch: Challenge, route: Route, ev: Evaluation): CrashPlan | null {
   const e = ev.error;
   if (!e || !PHYSICAL_ERRORS.has(e.code)) return null;
   const tiles = ev.trace.tiles.slice();
@@ -538,7 +581,8 @@ export function crashPlan(ch: Challenge, route: Route, ev: Evaluation): { tiles:
   if (!last || !p) return null;
   const out = exitDir(p.type, p.rot, last.outDir);
   if (out === null) return null;
-  tiles.push({ x: p.x, y: p.y, type: p.type, rot: p.rot, inDir: last.outDir, outDir: out, hIn: last.hOut, hOut: last.hOut, speedIn: last.speedOut, speedOut: last.speedOut });
+  const hOut = Math.max(0, last.hOut + (p.type === 'lift' ? 1 : p.type === 'drop' ? -1 : 0));
+  tiles.push({ x: p.x, y: p.y, type: p.type, rot: p.rot, inDir: last.outDir, outDir: out, hIn: last.hOut, hOut, speedIn: last.speedOut, speedOut: last.speedOut });
   void ch;
-  return { tiles, closed: false };
+  return { tiles, closed: false, hazard: HAZARD_ERRORS.has(e.code) ? { tile: tiles.length - 1, kind: e.code as HazardFail } : undefined };
 }

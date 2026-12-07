@@ -16,6 +16,7 @@ import { decodeRoute, encodeRoute } from '../../shared/core/codec';
 import { evaluate } from '../../shared/core/engine';
 import { RULES_VERSION } from '../../shared/core/types';
 import { postInfo } from '../core/post';
+import { decodePark } from '../../shared/core/custom';
 
 export const api = new Hono();
 
@@ -267,5 +268,35 @@ api.post('/share', async (c) => {
     console.error('share failed', error);
     await redis.del(keys.shared(postId, user));
     return c.json<ShareResponse>({ ok: false, message: 'Could not post the comment right now.' }, 500);
+  }
+});
+
+/** Publish a player-made park as its own post. The code must be solvable. */
+api.post('/park', async (c) => {
+  const user = await currentUser();
+  if (!user) return c.json({ ok: false, message: 'Log in to publish a park.' }, 401);
+  const body = await c.req.json<{ code?: string }>().catch(() => ({ code: '' }));
+  const code = typeof body.code === 'string' ? body.code : '';
+  const ch = decodePark(code);
+  if (!ch) return c.json({ ok: false, message: 'That park is not valid or not solvable yet.' }, 400);
+  // One park per user every 10 minutes keeps the feed tidy.
+  const gate = await redis.set(`parkgate:${user}`, '1', { nx: true, expiration: new Date(Date.now() + 10 * 60_000) });
+  if (!gate) return c.json({ ok: false, message: 'You just published a park. Try again in a few minutes.' }, 429);
+  try {
+    const now = Date.now();
+    const date = utcDateString(now);
+    const post = await reddit.submitCustomPost({
+      subredditName: context.subredditName,
+      title: `Coaster Club · ${ch.name} — a park by u/${user}`,
+      entry: 'default',
+      postData: { park: code, date },
+      textFallback: { text: `A player-made Coaster Club park by u/${user}: ${ch.name}. Open on new Reddit or the app to play.` },
+    });
+    await redis.hSet(`post:${post.id}`, { challengeId: ch.id, park: code, date, created: String(now) });
+    return c.json({ ok: true, message: 'Your park is live as a new post.', url: `https://www.reddit.com${post.permalink}` });
+  } catch (error) {
+    console.error('park publish failed', error);
+    await redis.del(`parkgate:${user}`);
+    return c.json({ ok: false, message: 'Could not create the post right now.' }, 500);
   }
 });
