@@ -250,6 +250,102 @@ export const RIDERS = {
       w('drops', '>=', 1, 25, 'At least 1 drop'),
     ],
   },
+  hana: {
+    id: 'hana',
+    name: 'Hana',
+    trait: 'Climber',
+    quote: 'The clack of the lift is the best part.',
+    look: { skin: '#f1cba8', hair: '#3a2418', shirt: '#d4794a', hairStyle: 'bob' },
+    wishes: [
+      w('lifts', '>=', 2, 40, 'Two climbs'),
+      w('maxHeight', '>=', 2, 35, 'Reach height 2'),
+      w('turns', '<=', 5, 25, 'Five turns or fewer'),
+    ],
+  },
+  luca: {
+    id: 'luca',
+    name: 'Luca',
+    trait: 'Safety first',
+    quote: 'I like knowing where the brakes are.',
+    look: { skin: '#dcae88', hair: '#4a3324', shirt: '#2f6f8f', hairStyle: 'short', glasses: true },
+    wishes: [
+      w('brakes', '>=', 2, 40, 'Two brakes'),
+      w('peakSpeed', '<=', 4, 35, 'Peak speed 4 or less'),
+      w('approachSpeed', '<=', 2, 25, 'Calm station arrival'),
+    ],
+  },
+  tomas: {
+    id: 'tomas',
+    name: 'Tomás',
+    trait: 'Twister',
+    quote: 'Spin me round, then flip me.',
+    look: { skin: '#c99068', hair: '#231812', shirt: '#7c3f8c', hairStyle: 'mohawk' },
+    wishes: [
+      w('turns', '>=', 6, 45, 'Six turns or more'),
+      w('loops', '>=', 1, 30, 'At least 1 loop'),
+      w('length', '<=', 14, 25, 'Route of 14 tiles or less'),
+    ],
+  },
+  aisha: {
+    id: 'aisha',
+    name: 'Aisha',
+    trait: 'Scenic sprinter',
+    quote: 'A view at full speed!',
+    look: { skin: '#7d4e33', hair: '#120b08', shirt: '#3d8f5a', hairStyle: 'braids' },
+    wishes: [
+      w('vistas', '>=', 1, 40, 'Scenic beside an eye marker'),
+      w('peakSpeed', '>=', 4, 35, 'Peak speed 4+'),
+      w('length', '<=', 12, 25, 'Route of 12 tiles or less'),
+    ],
+  },
+  finn: {
+    id: 'finn',
+    name: 'Finn',
+    trait: 'Drop hunter',
+    quote: 'Up, down, up, down!',
+    look: { skin: '#f5d3b5', hair: '#b5652b', shirt: '#2e7fb8', hairStyle: 'curly' },
+    wishes: [
+      w('drops', '>=', 2, 45, 'At least 2 drops'),
+      w('lifts', '>=', 2, 30, 'Two climbs'),
+      w('brakes', '<=', 1, 25, 'At most 1 brake'),
+    ],
+  },
+  gus: {
+    id: 'gus',
+    name: 'Gus',
+    trait: 'Tour guide',
+    quote: 'And on your left, the best view in the park.',
+    look: { skin: '#e4b591', hair: '#8f8a82', shirt: '#c79a3a', hairStyle: 'bald', beard: true },
+    wishes: [
+      w('vistas', '>=', 2, 45, 'Two Scenics beside eye markers'),
+      w('length', '>=', 14, 30, 'Route of 14+ tiles'),
+      w('loops', '==', 0, 25, 'No inversions'),
+    ],
+  },
+  lena: {
+    id: 'lena',
+    name: 'Lena',
+    trait: 'Low flyer',
+    quote: 'Loops yes, heights no.',
+    look: { skin: '#f0c4a0', hair: '#d9b24a', shirt: '#b8456a', hairStyle: 'long' },
+    wishes: [
+      w('loops', '>=', 1, 40, 'At least 1 loop'),
+      w('maxHeight', '<=', 1, 35, 'Stay at height 1 or lower'),
+      w('cost', '<=', 150, 25, 'Spend 150 coins or less'),
+    ],
+  },
+  ravi: {
+    id: 'ravi',
+    name: 'Ravi',
+    trait: 'Storm chaser',
+    quote: 'Wind in my hair, feet on the floor.',
+    look: { skin: '#9c6845', hair: '#1a1210', shirt: '#4a6a7a', hairStyle: 'beanie', beard: true },
+    wishes: [
+      w('hazards', '>=', 1, 40, 'Ride through a hazard'),
+      w('peakSpeed', '<=', 4, 35, 'Peak speed 4 or less'),
+      w('maxHeight', '>=', 1, 25, 'Reach height 1+'),
+    ],
+  },
 } satisfies Record<string, Rider>;
 
 export type RiderId = keyof typeof RIDERS;
