@@ -1,0 +1,16 @@
+import type { InitResponse, LeaderboardResponse, SubmitResponse } from '../../shared/api';
+
+/** Everything the game needs from its host. One engine, two hosts. */
+export type Platform = {
+  kind: 'reddit' | 'web';
+  init(): Promise<InitResponse>;
+  submit(challengeId: string, route: string): Promise<SubmitResponse>;
+  leaderboard(challengeId: string): Promise<LeaderboardResponse>;
+  saveDraft(challengeId: string, route: string): void;
+  /** Share a text summary (Reddit comment, share sheet or clipboard). */
+  share(text: string, challengeId: string, ev?: Event): Promise<string>;
+  /** Optional: open the community / subscribe. */
+  openCommunity?(): void;
+  /** Label for the share button. */
+  shareLabel: string;
+};

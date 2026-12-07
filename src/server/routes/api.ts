@@ -1,0 +1,271 @@
+import { Hono } from 'hono';
+import { context, redis, reddit } from '@devvit/web/server';
+import type {
+  DraftRequest,
+  ErrorResponse,
+  InitResponse,
+  LeaderEntry,
+  LeaderboardResponse,
+  OfficialResult,
+  ShareResponse,
+  SubmitRequest,
+  SubmitResponse,
+} from '../../shared/api';
+import { challengeLabel, publicChallenge, utcDateString } from '../../shared/core/challenges';
+import { decodeRoute, encodeRoute } from '../../shared/core/codec';
+import { evaluate } from '../../shared/core/engine';
+import { RULES_VERSION } from '../../shared/core/types';
+import { postInfo } from '../core/post';
+
+export const api = new Hono();
+
+const DAY = 86_400_000;
+const keys = {
+  result: (post: string, user: string) => `result:${post}:${user}`,
+  rank: (post: string) => `rank:${post}`,
+  draft: (post: string, user: string) => `draft:${post}:${user}`,
+  streak: (user: string) => `streak:${user}`,
+  shared: (post: string, user: string) => `shared:${post}:${user}`,
+};
+
+/**
+ * Sorted-set score that encodes the full tie-break order in one exact double:
+ * score (desc) → min rider (desc) → cost (asc) → earlier submission.
+ * Layout SSS MMM CCC TTTTTT, max ≈ 1.0e14 < 2^53.
+ */
+export function rankValue(score: number, minRider: number, cost: number, elapsedSec: number): number {
+  const t = 999_999 - Math.min(999_999, Math.max(0, Math.floor(elapsedSec)));
+  return score * 1e12 + minRider * 1e9 + (999 - Math.min(999, cost)) * 1e6 + t;
+}
+
+async function currentUser(): Promise<string | null> {
+  if (context.username) return context.username;
+  try {
+    return (await reddit.getCurrentUsername()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readResult(post: string, user: string): Promise<OfficialResult | null> {
+  const raw = await redis.get(keys.result(post, user));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as OfficialResult;
+  } catch {
+    return null;
+  }
+}
+
+async function topEntries(post: string, n = 10): Promise<LeaderEntry[]> {
+  const rows = await redis.zRange(keys.rank(post), 0, n - 1, { by: 'rank', reverse: true });
+  const results = await Promise.all(rows.map((r) => readResult(post, r.member)));
+  const out: LeaderEntry[] = [];
+  results.forEach((r, i) => {
+    const row = rows[i];
+    if (!r || !row) return;
+    out.push({
+      rank: i + 1,
+      user: row.member,
+      score: r.score,
+      minRider: r.minRider,
+      cost: r.cost,
+      riderScores: r.riderScores,
+      route: r.route,
+    });
+  });
+  return out;
+}
+
+async function rankOf(post: string, user: string): Promise<number | null> {
+  const [rank, card] = await Promise.all([redis.zRank(keys.rank(post), user), redis.zCard(keys.rank(post))]);
+  if (rank === undefined || rank === null) return null;
+  return card - rank;
+}
+
+async function readStreak(user: string, today: string) {
+  const h = await redis.hGetAll(keys.streak(user));
+  const n = Number(h.n ?? 0);
+  const best = Number(h.best ?? 0);
+  const last = h.last ?? '';
+  const yesterday = utcDateString(Date.parse(today) - DAY);
+  return { n: last === today || last === yesterday ? n : 0, best, last };
+}
+
+api.get('/init', async (c) => {
+  const postId = context.postId ?? null;
+  try {
+    const info = await postInfo(postId ?? undefined);
+    const user = await currentUser();
+    const today = utcDateString(Date.now());
+    const [official, draft, streak, leaderboard, players] = await Promise.all([
+      postId && user ? readResult(postId, user) : Promise.resolve(null),
+      postId && user ? redis.get(keys.draft(postId, user)) : Promise.resolve(undefined),
+      user ? readStreak(user, today) : Promise.resolve({ n: 0, best: 0, last: '' }),
+      postId ? topEntries(postId) : Promise.resolve([]),
+      postId ? redis.zCard(keys.rank(postId)) : Promise.resolve(0),
+    ]);
+    if (official && postId && user) {
+      official.rank = await rankOf(postId, user);
+      official.players = players;
+    }
+    const d = new Date();
+    const nextAt = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + DAY;
+    return c.json<InitResponse>({
+      type: 'init',
+      challenge: publicChallenge(info.challenge),
+      dateUTC: info.date,
+      postId,
+      username: user,
+      official,
+      draft: draft ?? null,
+      streak: streak.n,
+      bestStreak: streak.best,
+      leaderboard,
+      players,
+      nextAt,
+      community: context.subredditName ? `r/${context.subredditName}` : null,
+    });
+  } catch (error) {
+    console.error('init failed', error);
+    return c.json<ErrorResponse>({ status: 'error', message: 'Could not load today’s park.' }, 500);
+  }
+});
+
+api.post('/draft', async (c) => {
+  const postId = context.postId;
+  const user = await currentUser();
+  if (!postId || !user) return c.json({ ok: false }, 200);
+  const body = await c.req.json<DraftRequest>().catch(() => null);
+  const route = body ? decodeRoute(body.route) : null;
+  if (!route) return c.json({ ok: false }, 400);
+  await redis.set(keys.draft(postId, user), encodeRoute(route), { expiration: new Date(Date.now() + 14 * DAY) });
+  return c.json({ ok: true });
+});
+
+api.post('/submit', async (c) => {
+  const postId = context.postId;
+  if (!postId) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Open this from a Coaster Club post.' }, 400);
+  const user = await currentUser();
+  if (!user) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Log in to submit an official ride.' }, 401);
+  const body = await c.req.json<SubmitRequest>().catch(() => null);
+  if (!body) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Bad request.' }, 400);
+
+  const info = await postInfo(postId);
+  const ch = info.challenge;
+  if (body.challengeId !== ch.id) {
+    return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'This post runs a different challenge — reload.' }, 409);
+  }
+  if (body.rulesVersion !== RULES_VERSION) {
+    return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'The game was updated — reload to submit.' }, 409);
+  }
+  const today = utcDateString(Date.now());
+
+  // Repeated requests return the saved result.
+  const existing = await readResult(postId, user);
+  if (existing) {
+    const s = await readStreak(user, today);
+    existing.rank = await rankOf(postId, user);
+    existing.players = await redis.zCard(keys.rank(postId));
+    return c.json<SubmitResponse>({ type: 'submit', ok: true, result: existing, alreadySubmitted: true, streak: s.n, bestStreak: s.best });
+  }
+
+  const route = decodeRoute(body.route, ch.terrain.width * ch.terrain.height);
+  if (!route) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Route could not be read.' }, 400);
+  // Never trust the client: re-validate and re-score on the server.
+  const ev = evaluate(ch, route);
+  if (!ev.valid) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: ev.error?.message ?? 'Invalid route.' }, 400);
+
+  const now = Date.now();
+  const result: OfficialResult = {
+    challengeId: ch.id,
+    score: ev.score,
+    minRider: ev.minRider,
+    riderScores: ev.riders.map((r) => r.score),
+    cost: ev.stats.cost,
+    route: encodeRoute(route),
+    stats: ev.stats,
+    submittedAt: now,
+    rank: null,
+    players: 0,
+  };
+  // Atomic first-result claim: only the first official submission counts.
+  const claimed = await redis.set(keys.result(postId, user), JSON.stringify(result), { nx: true });
+  if (!claimed) {
+    const saved = await readResult(postId, user);
+    const s = await readStreak(user, today);
+    if (saved) return c.json<SubmitResponse>({ type: 'submit', ok: true, result: saved, alreadySubmitted: true, streak: s.n, bestStreak: s.best });
+  }
+  await redis.zAdd(keys.rank(postId), {
+    member: user,
+    score: rankValue(ev.score, ev.minRider, ev.stats.cost, (now - info.created) / 1000),
+  });
+
+  // Streak: one per UTC day of the challenge played.
+  const st = await redis.hGetAll(keys.streak(user));
+  const last = st.last ?? '';
+  const yesterday = utcDateString(Date.parse(today) - DAY);
+  let n = Number(st.n ?? 0);
+  if (last !== today) n = last === yesterday ? n + 1 : 1;
+  const best = Math.max(Number(st.best ?? 0), n);
+  await redis.hSet(keys.streak(user), { n: String(n), best: String(best), last: today });
+
+  // Community flair: show the builder's streak in the game subreddit.
+  try {
+    await reddit.setUserFlair({
+      subredditName: context.subredditName,
+      username: user,
+      text: `🎢 ${n}-day builder streak`,
+    });
+  } catch {
+    /* app may lack flair permission — never block a submission on it */
+  }
+
+  result.rank = await rankOf(postId, user);
+  result.players = await redis.zCard(keys.rank(postId));
+  return c.json<SubmitResponse>({ type: 'submit', ok: true, result, alreadySubmitted: false, streak: n, bestStreak: best });
+});
+
+api.get('/leaderboard', async (c) => {
+  const postId = context.postId;
+  if (!postId) return c.json<LeaderboardResponse>({ type: 'leaderboard', entries: [], me: null, players: 0 });
+  const user = await currentUser();
+  const [entries, players] = await Promise.all([topEntries(postId), redis.zCard(keys.rank(postId))]);
+  let me: LeaderEntry | null = null;
+  if (user) {
+    const r = await readResult(postId, user);
+    const rank = await rankOf(postId, user);
+    if (r && rank) me = { rank, user, score: r.score, minRider: r.minRider, cost: r.cost, riderScores: r.riderScores, route: r.route };
+  }
+  return c.json<LeaderboardResponse>({ type: 'leaderboard', entries, me, players });
+});
+
+api.post('/share', async (c) => {
+  const postId = context.postId;
+  const user = await currentUser();
+  if (!postId || !user) return c.json<ShareResponse>({ ok: false, message: 'Log in to share your ride.' }, 401);
+  const body = await c.req.json<{ asUser?: boolean }>().catch(() => ({ asUser: false }));
+  const r = await readResult(postId, user);
+  if (!r) return c.json<ShareResponse>({ ok: false, message: 'Submit an official ride first.' }, 400);
+  const first = await redis.set(keys.shared(postId, user), '1', { nx: true });
+  if (!first) return c.json<ShareResponse>({ ok: false, message: 'You already shared this ride.' });
+  const info = await postInfo(postId);
+  const ch = info.challenge;
+  const riders = ch.riders.map((rd, i) => `${rd.name} ${r.riderScores[i] ?? 0}`).join(' • ');
+  const text =
+    `🎢 **${challengeLabel(ch)} — ${r.score}/100** | ${riders} | ${r.cost}/${ch.budget} coins` +
+    `${r.rank ? ` | rank #${r.rank}` : ''}\n\n` +
+    `Open the leaderboard to replay my design.`;
+  try {
+    if (body.asUser) {
+      await reddit.submitComment({ id: postId, text, runAs: 'USER' });
+    } else {
+      await reddit.submitComment({ id: postId, text: `u/${user} built: ${text}` });
+    }
+    return c.json<ShareResponse>({ ok: true, message: 'Your ride was posted in the comments.' });
+  } catch (error) {
+    console.error('share failed', error);
+    await redis.del(keys.shared(postId, user));
+    return c.json<ShareResponse>({ ok: false, message: 'Could not post the comment right now.' }, 500);
+  }
+});

@@ -1,0 +1,9 @@
+node_modules
+.DS_Store
+dist
+.env
+.env.*
+# Private planning material, not for the public repo
+*.pdf
+comp info.txt
+.impeccable
