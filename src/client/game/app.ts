@@ -1,7 +1,7 @@
 // Game controller: state machine (intro → build → ride → results) and all UI.
 import * as THREE from 'three';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
-import { challengeLabel } from '../../shared/core/challenges';
+import { CHALLENGES, challengeLabel, publicChallenge } from '../../shared/core/challenges';
 import { decodeRoute, encodeRoute } from '../../shared/core/codec';
 import { evaluate, scoreRiders, statsOf, cellKind, HAZARDS, isHazard, type HazardKind } from '../../shared/core/engine';
 import { BUILD_ORDER, PIECES } from '../../shared/core/pieces';
@@ -57,6 +57,8 @@ export class App {
   private editor: ParkEditor | null = null;
   private editDraft: Challenge | null = null;
   private testingPark = false;
+  /** Playing a gallery park for practice: never ranked or submitted. */
+  private practicing = false;
   private init!: InitResponse;
   private builder!: Builder;
   private scene!: GameScene;
@@ -123,7 +125,9 @@ export class App {
           <div class="brand"><span class="brand-mark">${pieceIcon('loop')}</span><span class="brand-name">Coaster Club</span><span class="brand-sep">/</span><span class="brand-ch">${esc(challengeLabel(ch))}</span></div>
           <div class="top-actions">
             <button class="btn ghost small" id="btn-editpark" hidden>${ICON.back} Edit park</button>
+            <button class="btn ghost small" id="btn-today" hidden>${ICON.back} Today’s park</button>
             <div class="coins" id="coins" aria-live="polite"></div>
+            <button class="icon-btn" id="btn-parks" aria-label="More parks">${ICON.eye}</button>
             <button class="icon-btn" id="btn-board" aria-label="Leaderboard">${ICON.trophy}</button>
             <button class="icon-btn" id="btn-help" aria-label="How to play">${ICON.help}</button>
             <button class="icon-btn" id="btn-music" aria-label="${this.audio.musicOn ? 'Turn music off' : 'Turn music on'}">${this.audio.musicOn ? ICON.music : ICON.musicOff}</button>
@@ -157,7 +161,7 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'btn-today', 'btn-parks', 'editor'])
       this.els[id] = q(id);
   }
 
@@ -235,6 +239,8 @@ export class App {
       this.updateCameraBtn();
     });
     on('btn-editpark', () => this.openEditor());
+    on('btn-today', () => this.backToToday());
+    on('btn-parks', () => this.showGallery());
     on('btn-music', () => {
       this.audio.setMusic(!this.audio.musicOn);
       this.els['btn-music']!.innerHTML = this.audio.musicOn ? ICON.music : ICON.musicOff;
@@ -360,7 +366,7 @@ export class App {
     this.errorCell = null;
     this.highlight = [];
     if (this.scene) this.scene.setRoute(this.builder.route, this.builder.ev);
-    if (this.ch.id !== 'custom-draft' && this.ch.id !== 'custom-edit') this.platform.saveDraft(this.ch.id, encodeRoute(this.builder.route));
+    if (!this.practicing && this.ch.id !== 'custom-draft' && this.ch.id !== 'custom-edit') this.platform.saveDraft(this.ch.id, encodeRoute(this.builder.route));
     this.renderCoins();
     this.renderPalette();
     this.renderRiders();
@@ -631,7 +637,7 @@ export class App {
           <div class="stats">${stats}</div>
           <div class="intro-btns">
             ${off ? `<button class="btn ghost" id="intro-result">Your ride: <b>${off.score}</b>${off.rank ? ` · #${off.rank}` : ''}</button>` : ''}
-            ${this.testingPark ? '' : `<button class="btn ghost" id="intro-make">${ICON.edit} Make a park</button>`}
+            ${this.testingPark ? '' : `<button class="btn ghost" id="intro-parks">${ICON.eye} More parks</button><button class="btn ghost" id="intro-make">${ICON.edit} Make a park</button>`}
             <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : ch.number === 0 ? 'Play this park' : firstTime ? 'Start building' : 'Build today’s ride'}</button>
           </div>
         </div>
@@ -646,12 +652,77 @@ export class App {
       this.closeOverlay();
       this.openEditor();
     });
+    ov.querySelector('#intro-parks')?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.showGallery();
+    });
     ov.querySelector('#intro-result')?.addEventListener('click', () => {
       this.audio.unlock();
       this.closeOverlay();
       this.enterBuild();
       if (this.official) this.showSubmitted(this.official, this.init.streak, this.init.bestStreak, true);
     });
+  }
+
+  // ---------- Park gallery (unranked practice) ----------
+  private showGallery() {
+    if (this.phase === 'ride' || this.phase === 'replay' || this.phase === 'editor') return;
+    const todayBase = this.dayCh.id.replace(/-r\d+$/, '');
+    const MOOD: Record<Challenge['mood'], string> = { day: 'Daytime', sunset: 'Sunset', golden: 'Golden hour', festival: 'Festival', night: 'Night' };
+    const cards = CHALLENGES.map((c, i) => {
+      const today = c.id === todayBase;
+      const tag = `${c.biome === 'canyon' ? 'Canyon' : 'Park'} · ${MOOD[c.mood]}`;
+      return `<button class="pk${today ? ' today' : ''}" data-i="${i}">
+        <span class="pk-num">#${String(c.number).padStart(3, '0')}${today ? ' · Today' : ''}</span>
+        <b>${esc(c.name)}</b>
+        <span class="pk-tag">${tag}</span>
+        <span class="pk-riders">${c.riders.map((r) => portraitSVG(r.look, 'neutral', 30)).join('')}</span>
+      </button>`;
+    }).join('');
+    const ov = this.overlay(`
+      <div class="card gallery">
+        <div class="kicker">Practice</div>
+        <h2>More parks</h2>
+        <p class="lede">Play any park for fun. Practice rides are not ranked.</p>
+        <div class="pk-grid">${cards}</div>
+        <div class="intro-btns"><button class="btn ghost" id="gal-back">${ICON.back} Back</button></div>
+      </div>`);
+    ov.querySelector('#gal-back')?.addEventListener('click', () => {
+      this.closeOverlay();
+      if (this.phase === 'intro') this.showIntro();
+    });
+    ov.querySelectorAll<HTMLElement>('.pk').forEach((el) =>
+      el.addEventListener('click', () => {
+        const c = CHALLENGES[Number(el.dataset.i)]!;
+        this.closeOverlay();
+        if (c.id === todayBase) this.backToToday();
+        else this.startPractice(c);
+      })
+    );
+  }
+
+  private startPractice(c: Challenge) {
+    if (!this.practicing && !this.testingPark) this.dayRoute = this.builder.route.map((p) => ({ ...p }));
+    this.practicing = true;
+    this.testingPark = false;
+    this.els['btn-editpark']!.hidden = true;
+    this.els['btn-today']!.hidden = false;
+    this.swapChallenge(publicChallenge(c));
+    this.enterBuild();
+    this.toast(`Practice: ${c.name}. Not ranked — have fun.`, 'info', 3200);
+  }
+
+  private backToToday() {
+    if (this.phase === 'ride' || this.phase === 'replay') return;
+    this.closeOverlay();
+    this.els['btn-today']!.hidden = true;
+    if (this.practicing) {
+      this.practicing = false;
+      this.swapChallenge(this.dayCh);
+      this.builder.load(this.dayRoute);
+      this.scene.setRoute(this.builder.route, this.builder.ev, false);
+    }
+    this.enterBuild();
   }
 
   // ---------- Level maker ----------
@@ -675,8 +746,10 @@ export class App {
   private openEditor() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     this.closeOverlay();
-    if (!this.testingPark) this.dayRoute = this.builder.route.map((p) => ({ ...p }));
+    if (!this.testingPark && !this.practicing) this.dayRoute = this.builder.route.map((p) => ({ ...p }));
     this.testingPark = false;
+    this.practicing = false;
+    this.els['btn-today']!.hidden = true;
     this.els['btn-editpark']!.hidden = true;
     const draft = this.editDraft ?? blankPark(this.dayCh);
     this.setPhase('editor');
@@ -1035,7 +1108,7 @@ export class App {
     const ch = this.ch;
     ev.riders.forEach((r, i) => this.scene.train?.setMood(i, moodFor(r.score)));
     const off = this.official;
-    const canSubmit = !off && !this.testingPark;
+    const canSubmit = !off && !this.testingPark && !this.practicing;
     const ov = this.overlay(`
       <div class="card results">
         <div class="kicker">Ride report · ${esc(challengeLabel(ch))}</div>
@@ -1050,7 +1123,7 @@ export class App {
         <div class="result-btns">
           <button class="btn ghost" id="res-edit">${ICON.back} Keep editing</button>
           <button class="btn ghost" id="res-replay">${ICON.play} Watch again</button>
-          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
+          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : this.practicing ? `<button class="btn primary" id="res-parks">${ICON.eye} More parks</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
         </div>
       </div>`, 'results-ov');
     this.countUp(ov.querySelector('#count')!, ev.score);
@@ -1086,6 +1159,7 @@ export class App {
     ov.querySelector('#res-submit')?.addEventListener('click', (e) => void this.submit(e.currentTarget as HTMLButtonElement));
     ov.querySelector('#res-publish')?.addEventListener('click', (e) => void this.publishPark(e.currentTarget as HTMLButtonElement));
     ov.querySelector('#res-board')?.addEventListener('click', () => void this.showLeaderboard());
+    ov.querySelector('#res-parks')?.addEventListener('click', () => this.showGallery());
   }
 
   private countUp(el: Element, to: number) {
