@@ -1,5 +1,6 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import {
+  CHALLENGES,
   challengeById,
   challengeForDay,
   challengeLabel,
@@ -48,6 +49,39 @@ export async function createDailyPost(nowMs = Date.now(), force = false) {
   });
   if (!force) await redis.set(dailyKey, post.id);
   return { id: post.id, created: true };
+}
+
+/**
+ * Post every hand-made park as its own playable post (each gets its own
+ * leaderboard). Idempotent per park: parks already posted are skipped, so a
+ * partial run can simply be repeated.
+ */
+export async function createParkPosts(nowMs = Date.now()) {
+  const date = utcDateString(nowMs);
+  let made = 0;
+  let skipped = 0;
+  for (const ch of CHALLENGES) {
+    const key = `parkpost:${ch.id}`;
+    if (await redis.get(key)) {
+      skipped++;
+      continue;
+    }
+    const post = await reddit.submitCustomPost({
+      subredditName: context.subredditName,
+      title: `Coaster Club · ${challengeLabel(ch)}`,
+      entry: 'default',
+      postData: { challengeId: ch.id, date },
+      textFallback: {
+        text: `Coaster Club park: ${challengeLabel(ch)}. Build one coaster that makes ${ch.riders
+          .map((r) => r.name)
+          .join(', ')} happy. Open on new Reddit or the app to play.`,
+      },
+    });
+    await redis.hSet(`post:${post.id}`, { challengeId: ch.id, date, created: String(nowMs) });
+    await redis.set(key, post.id);
+    made++;
+  }
+  return { made, skipped };
 }
 
 /** Resolve which challenge a post is running. Falls back to today's. */

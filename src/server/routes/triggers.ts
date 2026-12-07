@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { TriggerResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createDailyPost } from '../core/post';
+import { createDailyPost, createParkPosts } from '../core/post';
 
 export const triggers = new Hono();
 
@@ -15,5 +15,21 @@ triggers.post('/on-app-install', async (c) => {
   } catch (error) {
     console.error(`Error creating post: ${error}`);
     return c.json<TriggerResponse>({ status: 'error', message: 'Failed to create post' }, 400);
+  }
+});
+
+/** Test community only: on upgrade, post any hand-made park not yet posted. */
+const TEST_SUBREDDIT = 'coasterclubdaily';
+
+triggers.post('/on-app-upgrade', async (c) => {
+  if (context.subredditName?.toLowerCase() !== TEST_SUBREDDIT) {
+    return c.json<TriggerResponse>({ status: 'success', message: 'No park posts outside the test community' }, 200);
+  }
+  try {
+    const r = await createParkPosts(Date.now());
+    return c.json<TriggerResponse>({ status: 'success', message: `Park posts: ${r.made} new, ${r.skipped} already up` }, 200);
+  } catch (error) {
+    console.error(`Error creating park posts: ${error}`);
+    return c.json<TriggerResponse>({ status: 'error', message: 'Failed to create park posts' }, 400);
   }
 });

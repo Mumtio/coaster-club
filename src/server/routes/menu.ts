@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createDailyPost } from '../core/post';
+import { createDailyPost, createParkPosts } from '../core/post';
 
 export const menu = new Hono();
 
@@ -30,5 +30,16 @@ menu.post('/post-create-new', async (c) => {
   } catch (error) {
     console.error(`Error creating post: ${error}`);
     return c.json<UiResponse>({ showToast: 'Failed to create post' }, 400);
+  }
+});
+
+menu.post('/post-parks', async (c) => {
+  try {
+    // One playable post per hand-made park, each with its own leaderboard.
+    const r = await createParkPosts(Date.now());
+    return c.json<UiResponse>({ showToast: `Park posts: ${r.made} new, ${r.skipped} already up` }, 200);
+  } catch (error) {
+    console.error(`Error creating park posts: ${error}`);
+    return c.json<UiResponse>({ showToast: 'Failed to create park posts — try again to continue' }, 400);
   }
 });
