@@ -284,8 +284,8 @@ export class App {
       return;
     }
     const before = this.predict(this.builder.route);
-    const rot = this.builder.autoRotation(c.x, c.y, this.tool, this.lastRot);
-    this.builder.place(c.x, c.y, this.tool, rot);
+    const rot = this.builder.placeAuto(c.x, c.y, this.tool, this.lastRot);
+    if (rot === null) return;
     this.lastRot = rot;
     this.lastPlaced = c;
     this.selected = c;
@@ -467,8 +467,7 @@ export class App {
       return;
     }
     const why = this.builder.canPlace(c.x, c.y, this.tool);
-    const rot = this.builder.autoRotation(c.x, c.y, this.tool, this.lastRot);
-    const trial: Route = [...this.builder.route, { x: c.x, y: c.y, type: this.tool, rot }];
+    const { route: trial, rot } = this.builder.preview(c.x, c.y, this.tool, this.lastRot);
     const ev = evaluate(this.ch, trial);
     const t = ev.trace.tiles.find((tt) => tt.x === c.x && tt.y === c.y) ?? this.looseTile(c.x, c.y, this.tool, rot);
     const before = this.predict(this.builder.route);

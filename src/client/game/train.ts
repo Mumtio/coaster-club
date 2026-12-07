@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import type { Rider } from '../../shared/core/types';
 import type { Mood } from './reactions';
-import { faceTexture, steelTexture } from './textures';
+import { faceTexture } from './textures';
+import { buildCar } from './carModel';
 import type { TrainPath } from './track';
 import type { Body } from './physics';
 
@@ -26,40 +27,8 @@ export class Train {
   private tmp = { pos: new THREE.Vector3(), tan: new THREE.Vector3(), up: new THREE.Vector3() };
 
   constructor(riders: Rider[]) {
-    const body = new THREE.MeshStandardMaterial({ map: steelTexture('#b2402c'), color: 0xffffff, metalness: 0.45, roughness: 0.45 });
-    const trim = new THREE.MeshStandardMaterial({ color: 0xd9c9a8, metalness: 0.75, roughness: 0.3 });
-    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x222020, metalness: 0.6, roughness: 0.5 });
-    const seatMat = new THREE.MeshStandardMaterial({ color: 0x3a2a22, roughness: 0.8 });
     riders.forEach((rider, i) => {
-      const root = new THREE.Group();
-      const shell = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 0.62), body);
-      shell.position.y = 0.16;
-      shell.castShadow = true;
-      root.add(shell);
-      const nose = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.5, 12, 1, false, 0, Math.PI), body);
-      nose.rotation.z = Math.PI / 2;
-      nose.rotation.y = Math.PI / 2;
-      nose.scale.set(1, 1, 0.5);
-      nose.position.set(0, 0.16, -0.31);
-      if (i === 0) root.add(nose);
-      const rail = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.018, 6, 16, Math.PI), trim);
-      rail.position.set(0, 0.36, -0.08);
-      root.add(rail);
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.22, 0.08), seatMat);
-      seat.position.set(0, 0.34, 0.22);
-      root.add(seat);
-      for (const sx of [-0.27, 0.27])
-        for (const sz of [-0.2, 0.2]) {
-          const w = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 10), wheelMat);
-          w.rotation.z = Math.PI / 2;
-          w.position.set(sx, 0.05, sz);
-          root.add(w);
-        }
-      if (i === 0) {
-        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8), new THREE.MeshStandardMaterial({ color: 0xffe2a0, emissive: 0xffc060, emissiveIntensity: 1.4 }));
-        lamp.position.set(0, 0.2, -0.47);
-        root.add(lamp);
-      }
+      const root = buildCar(i, i === 0);
 
       // Rider
       const look = rider.look;

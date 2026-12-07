@@ -167,13 +167,14 @@ export type TrackMaterials = {
 let MATS: TrackMaterials | null = null;
 export function trackMaterials(): TrackMaterials {
   if (MATS) return MATS;
-  const steel = steelTexture('#a33d2b');
-  const steelDark = steelTexture('#6f2a20');
+  const steelRed = steelTexture('#a33d2b');
+  const steelGreen = steelTexture('#2f5a4c');
   MATS = {
-    rail: new THREE.MeshStandardMaterial({ map: steel, color: 0xffffff, metalness: 0.55, roughness: 0.42 }),
-    spine: new THREE.MeshStandardMaterial({ map: steelDark, color: 0xffffff, metalness: 0.5, roughness: 0.55 }),
-    tie: new THREE.MeshStandardMaterial({ color: 0x3a2f2a, metalness: 0.3, roughness: 0.7 }),
-    support: new THREE.MeshStandardMaterial({ map: steelDark, color: 0xd8d0c8, metalness: 0.45, roughness: 0.6 }),
+    // Two-tone steel: glossy red running rails on a maroon spine, green supports.
+    rail: new THREE.MeshStandardMaterial({ map: steelRed, color: 0xffffff, metalness: 0.6, roughness: 0.32 }),
+    spine: new THREE.MeshStandardMaterial({ map: steelTexture('#5e231b'), color: 0xffffff, metalness: 0.5, roughness: 0.5 }),
+    tie: new THREE.MeshStandardMaterial({ color: 0x3a2f2a, metalness: 0.4, roughness: 0.6 }),
+    support: new THREE.MeshStandardMaterial({ map: steelGreen, color: 0xffffff, metalness: 0.45, roughness: 0.55 }),
     footing: new THREE.MeshStandardMaterial({ map: stoneTexture(), color: 0xd6d0c4, roughness: 0.95 }),
     brake: new THREE.MeshStandardMaterial({ color: 0xe0782f, metalness: 0.4, roughness: 0.4, emissive: 0x3a1500 }),
     chain: new THREE.MeshStandardMaterial({ color: 0x2a2725, metalness: 0.8, roughness: 0.35 }),
@@ -257,8 +258,9 @@ export function buildTileMesh(ch: Challenge, t: TileTrace, mat?: THREE.Material)
     const top = p.y - 0.05;
     const h = top - ground;
     if (h < 0.12) return;
-    const col = new THREE.CylinderGeometry(0.055, 0.075, h, 8).translate(p.x, ground + h / 2, p.z);
+    const col = new THREE.CylinderGeometry(0.045, 0.06, h, 10).translate(p.x, ground + h / 2, p.z);
     add(col, M.support);
+    add(new THREE.CylinderGeometry(0.075, 0.075, 0.035, 10).translate(p.x, top - 0.02, p.z), M.support, false);
     const foot = new THREE.BoxGeometry(0.26, 0.12, 0.26).translate(p.x, ground + 0.05, p.z);
     add(foot, M.footing);
   };

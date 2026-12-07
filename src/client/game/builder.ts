@@ -74,6 +74,87 @@ export class Builder {
     return true;
   }
 
+  /**
+   * Tap-to-build: place `type` at (x, y), first bending the turn at either end
+   * of the track toward this cell, so players can tap along the path they want.
+   * Bend and placement are one undo step. Returns the rotation used, or null.
+   */
+  placeAuto(x: number, y: number, type: BuildPiece, fallback: Dir): Dir | null {
+    if (this.canPlace(x, y, type)) return null;
+    const { route, rot } = this.preview(x, y, type, fallback);
+    this.commit(route);
+    return rot;
+  }
+
+  /** The route placeAuto would produce, without committing it. */
+  preview(x: number, y: number, type: BuildPiece, fallback: Dir): { route: Route; rot: Dir } {
+    const original = this.route;
+    const originalEv = this.ev;
+    const bent = this.bendToward(x, y);
+    if (bent) {
+      this.route = bent;
+      this.ev = evaluate(this.ch, bent);
+    }
+    const rot = this.autoRotation(x, y, type, fallback);
+    this.route = original;
+    this.ev = originalEv;
+    return { route: [...(bent ?? original), { x, y, type, rot }], rot };
+  }
+
+  /** Re-aim an end-of-chain turn so it connects to (x, y). Null if none applies. */
+  private bendToward(x: number, y: number): Route | null {
+    const adj = (ax: number, ay: number) => Math.abs(ax - x) + Math.abs(ay - y) === 1;
+    const swap = (p: PlacedPiece, rot: Dir) => this.route.map((q) => (q === p ? { ...q, rot } : q));
+
+    // Forward chain: the last traced tile, if it is a turn beside (x, y).
+    const tiles = this.ev.trace.tiles;
+    const last = tiles.length > 1 ? tiles[tiles.length - 1] : undefined;
+    const open = this.ev.trace.openEnd;
+    if (last && last.type === 'turn' && adj(last.x, last.y) && !(open && open.x === x && open.y === y)) {
+      const p = this.at(last.x, last.y);
+      for (const rot of rotationsForEntry('turn', last.inDir)) {
+        const out = exitDir('turn', rot, last.inDir)!;
+        if (p && last.x + (DX[out] ?? 0) === x && last.y + (DY[out] ?? 0) === y) return swap(p, rot);
+      }
+    }
+
+    // Backward chain from the station rear: its far-end turn, if beside (x, y).
+    const tail = this.backTail();
+    if (tail && tail.piece.type === 'turn' && adj(tail.piece.x, tail.piece.y)) {
+      const back = this.backEnd();
+      if (back && back.x === x && back.y === y) return null;
+      const inDir = ([0, 1, 2, 3] as Dir[]).find((d) => x + (DX[d] ?? 0) === tail.piece.x && y + (DY[d] ?? 0) === tail.piece.y);
+      if (inDir === undefined) return null;
+      const rot = rotationsForEntry('turn', inDir).find((r) => exitDir('turn', r, inDir) === tail.outDir);
+      if (rot !== undefined && rot !== tail.piece.rot) return swap(tail.piece, rot);
+    }
+    return null;
+  }
+
+  /** The last placed piece walking back from the station entrance, and its exit. */
+  private backTail(): { piece: PlacedPiece; outDir: Dir } | null {
+    const { x: sx, y: sy } = this.ch.station;
+    let x = sx - 1;
+    let y = sy;
+    let outDir: Dir = 1;
+    let tail: { piece: PlacedPiece; outDir: Dir } | null = null;
+    const fwd = new Set(this.ev.trace.tiles.map((t) => key(t.x, t.y)));
+    const seen = new Set<string>();
+    for (let i = 0; i < 64; i++) {
+      const p = this.at(x, y);
+      if (!p || fwd.has(key(x, y)) || seen.has(key(x, y))) return tail;
+      seen.add(key(x, y));
+      let inDir: Dir | null = null;
+      for (const d of [0, 1, 2, 3] as Dir[]) if (exitDir(p.type, p.rot, d) === outDir) inDir = d;
+      if (inDir === null) return tail;
+      tail = { piece: p, outDir };
+      x -= DX[inDir] ?? 0;
+      y -= DY[inDir] ?? 0;
+      outDir = inDir;
+    }
+    return tail;
+  }
+
   remove(x: number, y: number): boolean {
     if (!this.at(x, y)) return false;
     this.commit(this.route.filter((p) => !(p.x === x && p.y === y)));

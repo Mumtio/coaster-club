@@ -1,5 +1,6 @@
 // The hero environment: a miniature riverside park, built procedurally.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Challenge } from '../../shared/core/types';
 import { cellKind } from '../../shared/core/engine';
 import { TILE, HILL, cellCenter, BASE } from './track';
@@ -38,6 +39,7 @@ export class World {
   private water: THREE.ShaderMaterial[] = [];
   private spinners: { obj: THREE.Object3D; axis: 'x' | 'y' | 'z'; speed: number }[] = [];
   private flickers: THREE.Sprite[] = [];
+  private clouds: THREE.Mesh[] = [];
   mood: MoodPreset;
   /** World-space bounds of the build grid. */
   halfW: number;
@@ -81,11 +83,17 @@ export class World {
     this.buildStation();
     this.buildVistas();
     this.buildDecor();
+    this.buildClouds();
     scene.add(this.group);
   }
 
   get exposure() {
     return this.mood.exposure;
+  }
+
+  /** Strength of the studio environment light for this mood. */
+  get envIntensity() {
+    return this.ch.mood === 'night' ? 0.06 : this.ch.mood === 'sunset' ? 0.1 : 0.14;
   }
 
   /** Rectangles (world XZ) covered by river, extended past the grid edges. */
@@ -125,7 +133,6 @@ export class World {
     const hills: THREE.Vector3[] = [];
     for (let y = 0; y < this.ch.terrain.height; y++)
       for (let x = 0; x < this.ch.terrain.width; x++) if (cellKind(this.ch, x, y) === 'hill') hills.push(cellCenter(this.ch, x, y));
-    const grass = new THREE.Color('#ffffff');
     const sand = new THREE.Color('#c9b48a');
     const mud = new THREE.Color('#6d5a3e');
     const c = new THREE.Color();
@@ -156,7 +163,13 @@ export class World {
       if (far > 0 && dRiver > 1) h += Math.min(far * 0.06, 1.8) * (0.6 + 0.4 * Math.sin(x * 0.21) * Math.cos(z * 0.17));
       pos.setY(i, h);
       if (dRiver < 0.9) c.copy(mud).lerp(sand, THREE.MathUtils.smoothstep(dRiver, -0.4, 0.9));
-      else c.copy(grass);
+      else {
+        // Soft patches of lusher and drier grass so the lawn isn't one flat sheet.
+        const n = Math.sin(x * 0.55 + Math.sin(z * 0.37) * 2.1) * Math.cos(z * 0.62 - Math.cos(x * 0.29) * 1.7);
+        const fine = Math.sin(x * 2.3 + z * 1.7) * Math.sin(z * 2.9 - x * 0.8);
+        const l = 0.9 + 0.1 * n + 0.03 * fine;
+        c.setRGB(l * (0.98 + 0.05 * n), l, l * (0.94 - 0.04 * n));
+      }
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
@@ -170,16 +183,22 @@ export class World {
     this.group.add(this.ground);
 
     // A stone path ring around the build area: frames the puzzle board.
-    const pathMat = new THREE.MeshStandardMaterial({ map: stoneTexture(), color: 0xe8dfcf, roughness: 0.9 });
+    const pathMat = new THREE.MeshStandardMaterial({ map: woodTexture(), color: 0xb98a5e, roughness: 0.8 });
     (pathMat.map as THREE.Texture).repeat.set(6, 1);
+    const capMat = new THREE.MeshStandardMaterial({ color: 0xd6c7a8, roughness: 0.75 });
     const w = this.halfW + 0.45;
     const hh = this.halfH + 0.45;
     const edge = (len: number, x: number, z: number, rot: number) => {
-      const geo2 = new THREE.BoxGeometry(len, 0.08, 0.5);
-      const mesh = new THREE.Mesh(geo2, pathMat);
-      mesh.position.set(x, 0.02, z);
+      // A raised timber curb with a pale cap: frames the board like a model base.
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.2, 0.3), pathMat);
+      mesh.position.set(x, 0.06, z);
       mesh.rotation.y = rot;
       mesh.receiveShadow = true;
+      mesh.castShadow = true;
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(len + 0.04, 0.03, 0.34), capMat);
+      cap.position.y = 0.11;
+      cap.receiveShadow = true;
+      mesh.add(cap);
       // Skip edges that would sit in the river.
       const onRiver = rects.some((r) => x > r.x0 - 0.5 && x < r.x1 + 0.5 && z > r.z0 - 0.2 && z < r.z1 + 0.2);
       if (!onRiver) this.group.add(mesh);
@@ -266,10 +285,11 @@ export class World {
       for (let x = 0; x < ch.terrain.width; x++) {
         const k = cellKind(ch, x, y);
         const blocked = k === 'water' || k === 'rock' || k === 'tree';
-        g.fillStyle = blocked ? 'rgba(20,30,28,0.0)' : 'rgba(255,250,235,0.10)';
-        g.fillRect(x * px + 3, y * px + 3, px - 6, px - 6);
+        // Mowing stripes: alternate columns a touch lighter and darker.
+        g.fillStyle = blocked ? 'rgba(20,30,28,0.0)' : x % 2 ? 'rgba(255,250,220,0.03)' : 'rgba(10,40,10,0.07)';
+        g.fillRect(x * px, y * px, px, px);
         if (!blocked) {
-          g.strokeStyle = 'rgba(255,252,240,0.55)';
+          g.strokeStyle = 'rgba(255,252,240,0.42)';
           g.lineWidth = 2;
           g.setLineDash([6, 6]);
           g.strokeRect(x * px + 3, y * px + 3, px - 6, px - 6);
@@ -434,51 +454,97 @@ export class World {
   private buildStation() {
     const ch = this.ch;
     const p = cellCenter(ch, ch.station.x, ch.station.y);
+    const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, shadow = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(p.x + x, y, p.z + z);
+      m.castShadow = shadow;
+      m.receiveShadow = true;
+      this.group.add(m);
+      return m;
+    };
     const stone = new THREE.MeshStandardMaterial({ map: stoneTexture(), color: 0xe6dccb, roughness: 0.9 });
-    const platform = new THREE.Mesh(new THREE.BoxGeometry(TILE * 0.96, 0.3, 0.7), stone);
-    platform.position.set(p.x, 0.15, p.z - 0.62);
-    platform.castShadow = platform.receiveShadow = true;
-    this.group.add(platform);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x23392f, roughness: 0.6, metalness: 0.3 });
-    for (const dx of [-0.8, 0.8])
-      for (const dz of [-0.85, 0.55]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.35, 6), postMat);
-        post.position.set(p.x + dx, 0.68, p.z + dz);
-        post.castShadow = true;
-        this.group.add(post);
-      }
-    const roofMat = new THREE.MeshStandardMaterial({ map: stripeTexture('#f1e6cf', '#b5452f', 10), roughness: 0.8, side: THREE.DoubleSide });
-    const roof = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 1.9, 16, 1, true, 0, Math.PI), roofMat);
-    roof.rotation.z = Math.PI / 2;
-    roof.rotation.y = 0;
-    roof.scale.set(0.35, 1, 1);
-    roof.position.set(p.x, 1.38, p.z - 0.15);
-    roof.castShadow = true;
-    this.group.add(roof);
-    // Sign
+    const wood = new THREE.MeshStandardMaterial({ map: woodTexture(), color: 0xc9a27a, roughness: 0.75 });
+    const green = new THREE.MeshStandardMaterial({ color: 0x23463a, roughness: 0.5, metalness: 0.25 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xd8b25a, roughness: 0.3, metalness: 0.9 });
+    const safety = new THREE.MeshStandardMaterial({ color: 0xf2c230, roughness: 0.6 });
+
+    // Boarding platform with a safety edge and a timber deck.
+    add(new THREE.BoxGeometry(TILE * 0.98, 0.26, 0.72), stone, 0, 0.13, -0.66);
+    add(new THREE.BoxGeometry(TILE * 0.98, 0.02, 0.62), wood, 0, 0.27, -0.7, false);
+    add(new THREE.BoxGeometry(TILE * 0.98, 0.022, 0.06), safety, 0, 0.272, -0.33, false);
+    // Low back wall with a brass rail (the queue side).
+    add(new THREE.BoxGeometry(TILE * 0.98, 0.32, 0.08), green, 0, 0.42, -0.98);
+    add(new THREE.CylinderGeometry(0.018, 0.018, TILE * 0.98, 8).rotateZ(Math.PI / 2), brass, 0, 0.6, -0.98, false);
+
+    // Turned posts.
+    const postGeo = new THREE.LatheGeometry(
+      [new THREE.Vector2(0.075, 0), new THREE.Vector2(0.075, 0.08), new THREE.Vector2(0.045, 0.12), new THREE.Vector2(0.04, 1.42), new THREE.Vector2(0.065, 1.48), new THREE.Vector2(0.07, 1.56), new THREE.Vector2(0, 1.56)],
+      10
+    );
+    for (const dx of [-0.88, 0.88]) for (const dz of [-0.95, 0.6]) add(postGeo, green, dx, dz < 0 ? 0.26 : 0, dz);
+
+    // Gabled roof: two striped slopes on a dark ridge beam, high enough for the ride camera.
+    const roofMat = new THREE.MeshStandardMaterial({ map: stripeTexture('#f1e6cf', '#b5452f', 8), roughness: 0.75, side: THREE.DoubleSide });
+    const span = 1.9;
+    const pitch = 0.42;
+    for (const side of [-1, 1]) {
+      const slope = add(new THREE.BoxGeometry(TILE * 1.08, 0.04, span / 2 / Math.cos(pitch) + 0.12), roofMat, 0, 0, 0);
+      slope.rotation.x = side * pitch;
+      slope.position.set(p.x, 1.62 + Math.tan(pitch) * span * 0.25, p.z - 0.18 + side * (span / 4 + 0.02));
+    }
+    add(new THREE.BoxGeometry(TILE * 1.1, 0.07, 0.07), green, 0, 1.62 + Math.tan(pitch) * span * 0.5, -0.18);
+    // Scalloped valance along both eaves.
+    const val = document.createElement('canvas');
+    val.width = 256;
+    val.height = 32;
+    const vg = val.getContext('2d')!;
+    for (let i = 0; i < 8; i++) {
+      vg.fillStyle = i % 2 ? '#f1e6cf' : '#b5452f';
+      vg.beginPath();
+      vg.moveTo(i * 32, 0);
+      vg.lineTo(i * 32 + 32, 0);
+      vg.lineTo(i * 32 + 32, 14);
+      vg.arc(i * 32 + 16, 14, 16, 0, Math.PI);
+      vg.fill();
+    }
+    const vTex = new THREE.CanvasTexture(val);
+    vTex.colorSpace = THREE.SRGBColorSpace;
+    const vMat = new THREE.MeshStandardMaterial({ map: vTex, transparent: true, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.8 });
+    for (const dz of [-0.18 - span / 2 - 0.06, -0.18 + span / 2 + 0.06]) add(new THREE.PlaneGeometry(TILE * 1.08, 0.16), vMat, 0, 1.55, dz, false);
+
+    // Marquee sign on the ridge with bulbs that glow.
     const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 64;
+    c.width = 512;
+    c.height = 128;
     const g = c.getContext('2d')!;
     g.fillStyle = '#17332d';
-    g.fillRect(0, 0, 256, 64);
+    g.beginPath();
+    g.roundRect(4, 4, 504, 120, 24);
+    g.fill();
+    g.strokeStyle = '#d8b25a';
+    g.lineWidth = 8;
+    g.stroke();
     g.fillStyle = '#f5e7c8';
-    g.font = '800 30px Inter, system-ui, sans-serif';
+    g.font = '900 54px system-ui, sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText('STATION', 128, 34);
+    g.fillText('COASTER CLUB', 256, 68);
     const sTex = new THREE.CanvasTexture(c);
     sTex.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.25), new THREE.MeshBasicMaterial({ map: sTex }));
-    sign.position.set(p.x, 1.12, p.z - 0.86);
-    sign.rotation.y = Math.PI;
-    this.group.add(sign);
-    const sign2 = sign.clone();
-    sign2.rotation.y = 0;
-    sign2.position.z = p.z - 0.84;
-    this.group.add(sign2);
-    // Lantern glows at night.
-    if (this.mood.lamps) this.addLamp(p.x - 0.8, 1.25, p.z - 0.85, 0.7);
+    sTex.anisotropy = 4;
+    const signMat = new THREE.MeshStandardMaterial({ map: sTex, roughness: 0.5 });
+    const ridgeY = 1.62 + Math.tan(pitch) * span * 0.5;
+    const board = add(new THREE.BoxGeometry(1.3, 0.34, 0.05), signMat, 0, ridgeY + 0.24, -0.18);
+    board.castShadow = true;
+    const bulbMat = new THREE.MeshStandardMaterial({ color: 0xfff0c0, emissive: 0xffc860, emissiveIntensity: this.mood.lamps ? 3 : 1.4, roughness: 0.3 });
+    const bulbGeo = new THREE.SphereGeometry(0.022, 8, 6);
+    for (let i = 0; i < 12; i++) {
+      const bx = -0.6 + (i / 11) * 1.2;
+      for (const dz of [-0.035, 0.035]) {
+        add(bulbGeo, bulbMat, bx, ridgeY + 0.43, -0.18 + dz, false);
+      }
+    }
+    if (this.mood.lamps) this.addLamp(p.x, ridgeY + 0.3, p.z - 0.18, 1.1);
   }
 
   private buildVistas() {
@@ -651,7 +717,42 @@ export class World {
     return k === 'hill' ? HILL : 0;
   }
 
+  /** Low-poly cumulus puffs drifting across the sky, tinted by the mood. */
+  private buildClouds() {
+    if (this.ch.mood === 'night') return;
+    const tint = new THREE.Color(0xffffff).lerp(new THREE.Color(this.mood.fog), 0.35);
+    const mat = new THREE.MeshStandardMaterial({ color: tint, roughness: 1, flatShading: true, emissive: tint, emissiveIntensity: 0.35, fog: false });
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const n = this.quality === 'low' ? 6 : 11;
+    for (let i = 0; i < n; i++) {
+      const puffs: THREE.BufferGeometry[] = [];
+      const k = 4 + Math.floor(rnd() * 4);
+      for (let j = 0; j < k; j++) {
+        const r = 1.1 + rnd() * 1.4;
+        const g = new THREE.IcosahedronGeometry(r, 1);
+        g.scale(1, 0.62, 1);
+        g.translate((j - k / 2) * 1.5 + rnd(), rnd() * 0.6, (rnd() - 0.5) * 1.6);
+        puffs.push(g);
+      }
+      const cloud = new THREE.Mesh(mergeGeometries(puffs)!, mat);
+      const a = (i / n) * Math.PI * 2 + rnd() * 0.4;
+      const d = 34 + rnd() * 18;
+      cloud.position.set(Math.cos(a) * d, 13 + rnd() * 8, Math.sin(a) * d);
+      cloud.rotation.y = rnd() * Math.PI;
+      cloud.userData.drift = 0.15 + rnd() * 0.2;
+      this.clouds.push(cloud);
+      this.group.add(cloud);
+    }
+  }
+
   update(t: number) {
+    for (const c of this.clouds) {
+      const d = Math.hypot(c.position.x, c.position.z);
+      const a = Math.atan2(c.position.z, c.position.x) + (c.userData.drift as number) * 0.0006;
+      c.position.x = Math.cos(a) * d;
+      c.position.z = Math.sin(a) * d;
+    }
     for (const w of this.water) w.uniforms.uTime!.value = t;
     for (const s of this.spinners) {
       if (s.speed === 0) {

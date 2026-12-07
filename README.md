@@ -139,7 +139,7 @@ Requires Node 24+.
 
 ```bash
 npm install
-npm test                 # rules + physics tests (22)
+npm test                 # rules, physics and builder tests (26)
 npm run test:types       # TypeScript project build
 npm run lint
 

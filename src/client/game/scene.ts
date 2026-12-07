@@ -1,6 +1,11 @@
 // 3D controller: renderer, cameras, track meshes, markers, picking and the ride.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Challenge, Evaluation, Route, TileTrace } from '../../shared/core/types';
 import { cellKind } from '../../shared/core/engine';
 import { PIECES } from '../../shared/core/pieces';
@@ -68,6 +73,8 @@ export class GameScene {
   private camMode: 'build' | 'ride-park' | 'ride-train' = 'build';
   private fpsSamples: number[] = [];
   quality: Quality;
+  private composer: EffectComposer | null = null;
+  private renderPass: RenderPass | null = null;
 
   // Ride state
   private path: TrainPath | null = null;
@@ -104,6 +111,21 @@ export class GameScene {
     this.ortho = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 200);
     this.persp = new THREE.PerspectiveCamera(62, 1, 0.05, 200);
     this.world = new World(ch, quality, this.scene);
+    // Soft studio IBL: gives steel, chrome and paint something to reflect.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.scene.environment = pmrem.fromScene(room, 0.04).texture;
+    this.scene.environmentIntensity = this.world.envIntensity;
+    room.dispose();
+    pmrem.dispose();
+    // Bloom on authored emissives (lamps, headlights) — desktop tier only.
+    if (quality === 'high') {
+      this.composer = new EffectComposer(this.renderer);
+      this.renderPass = new RenderPass(this.scene, this.ortho);
+      this.composer.addPass(this.renderPass);
+      this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.22, 0.4, 1.35));
+      this.composer.addPass(new OutputPass());
+    }
     this.renderer.toneMappingExposure = this.world.exposure;
 
     this.scene.add(this.trackGroup, this.badgeGroup, this.markerGroup);
@@ -178,6 +200,10 @@ export class GameScene {
     const w = this.container.clientWidth || 1;
     const h = this.container.clientHeight || 1;
     this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+    }
     const aspect = w / h;
     const ins = this.insets;
     const availW = Math.max(120, w - ins.left - ins.right);
@@ -186,7 +212,7 @@ export class GameScene {
     const W = this.ch.terrain.width * TILE;
     const H = this.ch.terrain.height * TILE;
     const portrait = this.portrait;
-    const gw = portrait ? H * 0.97 + W * 0.22 + 1.2 : W * 0.97 + H * 0.22 + 1.2;
+    const gw = portrait ? H * 0.97 + W * 0.22 + 2.0 : W * 0.97 + H * 0.22 + 2.0;
     const gh = (portrait ? W : H) * 0.62 + 3.2;
     if (portrait !== this.wasPortrait) {
       this.wasPortrait = portrait;
@@ -549,7 +575,11 @@ export class GameScene {
     this.stepRide(dt);
     if (this.camMode === 'ride-train') this.placeChase();
     if (this.controls.enabled) this.controls.update();
-    this.renderer.render(this.scene, this.camMode === 'ride-train' ? this.persp : this.ortho);
+    const cam = this.camMode === 'ride-train' ? this.persp : this.ortho;
+    if (this.composer && this.renderPass) {
+      this.renderPass.camera = cam;
+      this.composer.render(dt);
+    } else this.renderer.render(this.scene, cam);
     this.onFrame?.();
     this.adapt(dt);
   }
@@ -562,6 +592,8 @@ export class GameScene {
       const avg = this.fpsSamples.slice(30).reduce((a, b) => a + b, 0) / 120;
       if (avg > 1 / 32 && this.quality !== 'low') {
         this.quality = 'low';
+        this.composer?.dispose();
+        this.composer = null;
         this.renderer.setPixelRatio(1);
         this.renderer.shadowMap.enabled = false;
         this.world.sun.castShadow = false;
