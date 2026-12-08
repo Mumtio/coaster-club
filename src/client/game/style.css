@@ -185,6 +185,7 @@ li.pending { color: var(--muted); }
 .overlay[hidden] { display: none; }
 .overlay.results-ov { background: rgba(12, 26, 22, 0.25); }
 .card { position: relative; width: min(860px, 100%); background: var(--cream); border-radius: 24px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18); padding: 30px 32px 26px; animation: cardIn .35s cubic-bezier(.2, .9, .3, 1.2); max-height: 100%; overflow: auto; }
+.card { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 .card-x { position: sticky; top: 0; float: right; margin: -14px -16px 0 8px; width: 40px; height: 40px; border: 0; border-radius: 50%; background: #ebe2d1; color: var(--ink); display: grid; place-items: center; z-index: 2; }
 .card-x:hover { background: #e2d6c0; }
 .intro-title { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 6px 0 20px; }
@@ -532,7 +533,24 @@ a.btn { text-decoration: none; }
 .tool.on { background: var(--paper); color: var(--ink); border-color: var(--amber); }
 @media (max-width: 480px) { .tool { min-width: 0; flex: 1; padding: 6px 4px 5px; font-size: 11px; } .tools { flex: 1; gap: 4px; } }
 .app[data-phase="editor"] .coins, .app[data-phase="editor"] .riders { display: none; }
-@media (max-width: 480px) { .ed { padding: 12px; gap: 10px; } .ed-head .ed-name { flex-basis: 100%; max-width: none; } .ed-actions { width: 100%; } .ed-actions .btn { flex: 1; } }
+.ed-more { display: none; }
+/* Phones and short screens: one header row, one brush strip, settings folded away. */
+@media (max-width: 640px), (max-height: 640px) {
+  .editor-host { left: 8px; right: 8px; bottom: 8px; }
+  .ed { padding: 10px 10px 8px; gap: 8px; border-radius: 18px; }
+  .ed-head { flex-wrap: nowrap; gap: 6px; }
+  .ed-head .ed-name { flex: 1 1 0; width: 0; min-width: 0; max-width: none; height: 38px; }
+  .ed-actions { flex: none; gap: 6px; }
+  .ed-actions .btn { min-height: 38px; padding: 0 12px; font-size: 14px; }
+  .ed-brushes { gap: 6px 12px; }
+  .ed-group { gap: 4px; }
+  .ed-brush { width: 58px; padding: 4px 3px; gap: 2px; border-radius: 12px; font-size: 11px; }
+  .ed-brush i, .ed-brush img { width: 30px; height: 30px; }
+  .ed-brush img.ed-block { width: 38px; height: 38px; margin: -4px 0; }
+  .ed-more { display: block; justify-self: start; border: 0; background: none; padding: 2px; font: 700 12.5px var(--font); color: var(--rust-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+  .ed-settings:not(.open) { display: none; }
+  .ed-settings { padding-top: 8px; }
+}
 
 /* First-game guide: one glowing step at a time */
 .guide { position: absolute; inset: 0; z-index: 6; pointer-events: none; }

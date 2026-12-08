@@ -140,6 +140,8 @@ export class App {
     this.onDrawChange(false);
     this.bindInput();
     window.addEventListener('resize', () => this.layout());
+    // The park maker panel grows and shrinks (settings fold away on phones): keep the park above it.
+    if (typeof ResizeObserver !== 'undefined' && this.els.editor) new ResizeObserver(() => this.layout()).observe(this.els.editor);
     if (new URLSearchParams(location.search).has('debug')) (window as unknown as { __cc?: App }).__cc = this;
     this.renderRiders();
     this.scene.rideRate = [1, 2, 4].includes(Number(lsGet(LS_RATE))) ? Number(lsGet(LS_RATE)) : 1;
@@ -148,16 +150,21 @@ export class App {
     this.runIntent();
   }
 
-  /** Hub post buttons ("Make a park", "How to play") land here. */
+  /** Pinned-post buttons land here: make a park, how to play, all parks, or a park to open. */
   private runIntent() {
     const raw = lsGet(LS_INTENT);
     if (!raw) return;
     lsSet(LS_INTENT, '');
     try {
-      const it = JSON.parse(raw) as { k: string; t: number };
+      const it = JSON.parse(raw) as { k: string; t: number; id?: string };
       if (Date.now() - it.t > 120_000) return;
       if (it.k === 'create') this.openEditor();
       else if (it.k === 'help') this.showHelp();
+      else if (it.k === 'parks') void this.showGallery();
+      else if (it.k === 'park' && it.id && this.platform.openPark) {
+        this.toast('Opening the park…', 'info', 4000);
+        void this.platform.openPark(it.id).catch((e: unknown) => this.toast(e instanceof Error ? e.message : 'Could not open that park.', 'bad'));
+      }
     } catch {
       /* ignore */
     }
@@ -415,6 +422,8 @@ export class App {
       const right = narrow ? 0 : this.els.riders!.offsetWidth + 24;
       const bottom = this.els.toolbar!.offsetHeight + (narrow ? 52 : 48);
       this.scene.setInsets({ top, right, bottom, left: 0 });
+    } else if (this.phase === 'editor') {
+      this.scene.setInsets({ top: 56, right: 0, bottom: (this.els.editor?.offsetHeight ?? 0) + 16, left: 0 });
     } else {
       this.scene.setInsets({ top: 56, right: 0, bottom: this.phase === 'ride' || this.phase === 'replay' ? 70 : 0, left: 0 });
     }

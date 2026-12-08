@@ -41,10 +41,17 @@ async function open(body: { challengeId?: string; today?: boolean }, btn?: HTMLE
   }
 }
 
-/** Open the full game on this post, landing on a given screen. */
-function openGame(e: MouseEvent, k: 'create' | 'help') {
+/**
+ * Phones can't scroll or do much inside a feed card: every button there opens
+ * the full game first, and the game then does what was tapped.
+ */
+const phone = matchMedia('(pointer: coarse)').matches;
+
+/** Open the full game on this post, then run what was tapped there. */
+type Intent = { k: 'create' | 'help' | 'parks' | 'park'; id?: string };
+function openGame(e: MouseEvent, it: Intent) {
   try {
-    localStorage.setItem(LS_INTENT, JSON.stringify({ k, t: Date.now() }));
+    localStorage.setItem(LS_INTENT, JSON.stringify({ ...it, t: Date.now() }));
   } catch {
     /* ignore */
   }
@@ -74,7 +81,9 @@ function renderPicks() {
       </button>`,
     )
     .join('');
-  $('picks').querySelectorAll<HTMLElement>('.pick').forEach((b) => b.addEventListener('click', () => void open({ challengeId: b.dataset.id ?? '' }, b)));
+  $('picks').querySelectorAll<HTMLElement>('.pick').forEach((b) =>
+    b.addEventListener('click', (e) => (phone ? openGame(e, { k: 'park', id: b.dataset.id ?? '' }) : void open({ challengeId: b.dataset.id ?? '' }, b))),
+  );
 }
 
 function renderGrid() {
@@ -97,16 +106,17 @@ function show(view: 'home' | 'all') {
   $('all').hidden = view !== 'all';
 }
 
-$('play-today').addEventListener('click', (e) => void open({ today: true }, e.currentTarget as HTMLElement));
-$('go-all').addEventListener('click', () => show('all'));
+$('play-today').addEventListener('click', (e) => (phone ? openGame(e, { k: 'park', id: todayBase }) : void open({ today: true }, e.currentTarget as HTMLElement)));
+$('go-all').addEventListener('click', (e) => (phone ? openGame(e, { k: 'parks' }) : show('all')));
 $('all-close').addEventListener('click', () => show('home'));
 $('go-random').addEventListener('click', (e) => {
   const pool = CHALLENGES.filter((c) => c.id !== todayBase);
   const pick = pool[Math.floor(Math.random() * pool.length)]!;
-  void open({ challengeId: pick.id }, e.currentTarget as HTMLElement);
+  if (phone) openGame(e, { k: 'park', id: pick.id });
+  else void open({ challengeId: pick.id }, e.currentTarget as HTMLElement);
 });
-$('go-make').addEventListener('click', (e) => openGame(e, 'create'));
-$('go-help').addEventListener('click', (e) => openGame(e, 'help'));
+$('go-make').addEventListener('click', (e) => openGame(e, { k: 'create' }));
+$('go-help').addEventListener('click', (e) => openGame(e, { k: 'help' }));
 
 renderToday();
 renderPicks();

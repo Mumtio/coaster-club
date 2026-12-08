@@ -41,6 +41,8 @@ export class ParkEditor {
   brush: Brush = 'orb';
   /** Height for new orbs, in levels (0 = at the ground). */
   orbH = 1.5;
+  /** Phones: park settings fold away so the panel leaves room for the map. */
+  more = false;
 
   constructor(
     private host: HTMLElement,
@@ -178,7 +180,8 @@ export class ParkEditor {
           <div class="ed-group"><span class="ed-label">Ground</span><div class="ed-tiles">${terrain}</div></div>
           <div class="ed-group"><span class="ed-label">Hazards</span><div class="ed-tiles">${hazards}</div></div>
         </div>
-        <div class="ed-row ed-settings">
+        <button class="ed-more" data-act="more" aria-expanded="${this.more}">${this.more ? 'Hide park settings' : 'Park settings: size, orb height, light, riders'}</button>
+        <div class="ed-row ed-settings${this.more ? ' open' : ''}">
           <div class="ed-set"><span>Width</span><button data-act="w-" aria-label="Narrower">−</button><b>${ch.terrain.width}</b><button data-act="w+" aria-label="Wider">+</button></div>
           <div class="ed-set"><span>Depth</span><button data-act="h-" aria-label="Shallower">−</button><b>${ch.terrain.height}</b><button data-act="h+" aria-label="Deeper">+</button></div>
           <div class="ed-set"><span>Orb height</span><button data-act="o-" aria-label="Lower">−</button><b>${this.orbH}</b><button data-act="o+" aria-label="Higher">+</button></div>
@@ -202,7 +205,10 @@ export class ParkEditor {
     this.host.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) =>
       b.addEventListener('click', () => {
         const a = b.dataset.act;
-        if (a === 'exit') this.cb.exit();
+        if (a === 'more') {
+          this.more = !this.more;
+          this.render();
+        } else if (a === 'exit') this.cb.exit();
         else if (a === 'test') {
           if (!(this.ch.orbs ?? []).length) this.cb.toast('Add at least one orb first.', 'bad');
           else this.cb.test({ ...this.ch, name: cleanName(name.value) });
