@@ -7,15 +7,18 @@ import type {
   LeaderEntry,
   LeaderboardResponse,
   OfficialResult,
+  OpenRequest,
+  OpenResponse,
+  ParksResponse,
   ShareResponse,
   SubmitRequest,
   SubmitResponse,
 } from '../../shared/api';
-import { challengeLabel, publicChallenge, utcDateString } from '../../shared/core/challenges';
+import { CHALLENGES, challengeById, challengeForDay, challengeLabel, dayNumberFor, publicChallenge, utcDateString } from '../../shared/core/challenges';
 import { decodeRoute, encodeRoute } from '../../shared/core/codec';
 import { evaluate } from '../../shared/core/engine';
 import { RULES_VERSION } from '../../shared/core/types';
-import { postInfo } from '../core/post';
+import { createDailyPost, ensureParkPost, postInfo, postUrl } from '../core/post';
 import { decodePark } from '../../shared/core/custom';
 
 export const api = new Hono();
@@ -126,6 +129,7 @@ api.get('/init', async (c) => {
       players,
       nextAt,
       community: context.subredditName ? `r/${context.subredditName}` : null,
+      hub: postId ? (await redis.hGet(`post:${postId}`, 'hub')) === '1' : false,
     });
   } catch (error) {
     console.error('init failed', error);
@@ -152,6 +156,9 @@ api.post('/submit', async (c) => {
   const body = await c.req.json<SubmitRequest>().catch(() => null);
   if (!body) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Bad request.' }, 400);
 
+  if ((await redis.hGet(`post:${postId}`, 'hub')) === '1') {
+    return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Open a park’s own post to submit a ranked ride.' }, 400);
+  }
   const info = await postInfo(postId);
   const ch = info.challenge;
   if (body.challengeId !== ch.id) {
@@ -298,5 +305,48 @@ api.post('/park', async (c) => {
     console.error('park publish failed', error);
     await redis.del(`parkgate:${user}`);
     return c.json({ ok: false, message: 'Could not create the post right now.' }, 500);
+  }
+});
+
+/** Base id of today's park: remixes share their park's post. */
+function todayBaseId(now = Date.now()): string {
+  return challengeForDay(dayNumberFor(now)).id.replace(/-r\d+$/, '');
+}
+
+api.get('/parks', async (c) => {
+  try {
+    const today = utcDateString(Date.now());
+    const ids = await Promise.all(CHALLENGES.map((ch) => redis.get(`parkpost:${ch.id}`)));
+    const todayPostId = (await redis.get(`daily:${today}`)) ?? null;
+    const counts = await Promise.all(ids.map((id) => (id ? redis.zCard(keys.rank(id)) : Promise.resolve(0))));
+    const posts: ParksResponse['posts'] = {};
+    CHALLENGES.forEach((ch, i) => {
+      const id = ids[i];
+      if (id) posts[ch.id] = { postId: id, players: counts[i] ?? 0 };
+    });
+    return c.json<ParksResponse>({ type: 'parks', todayId: todayBaseId(), todayPostId, posts });
+  } catch (error) {
+    console.error('parks failed', error);
+    return c.json<ErrorResponse>({ status: 'error', message: 'Could not load the parks.' }, 500);
+  }
+});
+
+api.post('/open', async (c) => {
+  const body = await c.req.json<OpenRequest>().catch(() => null);
+  try {
+    const ch = body?.challengeId ? challengeById(body.challengeId) : null;
+    // Today's park always opens the daily post, so everyone ranks together.
+    if (body?.today || (ch && ch.id === todayBaseId())) {
+      const post = await createDailyPost(Date.now());
+      if (!post.id) return c.json<OpenResponse>({ ok: false, message: 'Today’s post is being made. Try again in a moment.' }, 409);
+      return c.json<OpenResponse>({ ok: true, url: postUrl(post.id), postId: post.id });
+    }
+    if (!ch || !CHALLENGES.includes(ch)) return c.json<OpenResponse>({ ok: false, message: 'Unknown park.' }, 404);
+    const post = await ensureParkPost(ch);
+    if (!post.id) return c.json<OpenResponse>({ ok: false, message: 'That park’s post is being made. Try again in a moment.' }, 409);
+    return c.json<OpenResponse>({ ok: true, url: postUrl(post.id), postId: post.id });
+  } catch (error) {
+    console.error('open failed', error);
+    return c.json<OpenResponse>({ ok: false, message: 'Could not open that park.' }, 500);
   }
 });

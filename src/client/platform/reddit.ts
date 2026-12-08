@@ -3,6 +3,8 @@ import { canRunAsUser, navigateTo, showToast, context } from '@devvit/web/client
 import type {
   InitResponse,
   LeaderboardResponse,
+  OpenResponse,
+  ParksResponse,
   ShareResponse,
   SubmitResponse,
 } from '../../shared/api';
@@ -21,6 +23,14 @@ async function json<T>(res: Response): Promise<T> {
     throw new Error(msg);
   }
   return (await res.json()) as T;
+}
+
+/** Ask the server for a park's post (made on first use) and return its link. */
+export async function openPost(body: { challengeId?: string; today?: boolean }): Promise<string> {
+  const res = await fetch('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const out = (await res.json()) as OpenResponse;
+  if (!out.ok) throw new Error(out.message);
+  return out.url;
 }
 
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
@@ -75,6 +85,13 @@ export function createRedditPlatform(): Platform {
       const out = await json<ShareResponse>(res);
       showToast(out.message);
       return out.message;
+    },
+    async parks() {
+      return json<ParksResponse>(await fetch('/api/parks'));
+    },
+    async openPark(challengeId) {
+      const out = await openPost({ challengeId });
+      navigateTo(out);
     },
     openCommunity() {
       if (context.subredditName) navigateTo(`https://www.reddit.com/r/${context.subredditName}`);

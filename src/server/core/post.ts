@@ -51,37 +51,74 @@ export async function createDailyPost(nowMs = Date.now(), force = false) {
   return { id: post.id, created: true };
 }
 
+/** Full link to a post in this community. */
+export function postUrl(postId: string): string {
+  return `https://www.reddit.com/r/${context.subredditName}/comments/${postId.replace(/^t3_/, '')}/`;
+}
+
+/** The post id for a hand-made park, creating its post on first use. */
+export async function ensureParkPost(ch: Challenge, nowMs = Date.now()): Promise<{ id: string; created: boolean }> {
+  const key = `parkpost:${ch.id}`;
+  const existing = await redis.get(key);
+  if (existing) return { id: existing, created: false };
+  // Claim the park first so two players opening it at once can't double-post.
+  const claimed = await redis.set(`${key}:lock`, '1', { nx: true, expiration: new Date(nowMs + 60_000) });
+  if (!claimed) return { id: (await redis.get(key)) ?? '', created: false };
+  const post = await reddit.submitCustomPost({
+    subredditName: context.subredditName,
+    title: `Coaster Club · ${challengeLabel(ch)}`,
+    entry: 'default',
+    postData: { challengeId: ch.id, date: utcDateString(nowMs) },
+    textFallback: {
+      text: `Coaster Club park: ${challengeLabel(ch)}. Build one coaster that makes ${ch.riders
+        .map((r) => r.name)
+        .join(', ')} happy. Open on new Reddit or the app to play.`,
+    },
+  });
+  await redis.hSet(`post:${post.id}`, { challengeId: ch.id, date: utcDateString(nowMs), created: String(nowMs) });
+  await redis.set(key, post.id);
+  return { id: post.id, created: true };
+}
+
 /**
  * Post every hand-made park as its own playable post (each gets its own
  * leaderboard). Idempotent per park: parks already posted are skipped, so a
  * partial run can simply be repeated.
  */
 export async function createParkPosts(nowMs = Date.now()) {
-  const date = utcDateString(nowMs);
   let made = 0;
   let skipped = 0;
   for (const ch of CHALLENGES) {
-    const key = `parkpost:${ch.id}`;
-    if (await redis.get(key)) {
-      skipped++;
-      continue;
-    }
-    const post = await reddit.submitCustomPost({
-      subredditName: context.subredditName,
-      title: `Coaster Club · ${challengeLabel(ch)}`,
-      entry: 'default',
-      postData: { challengeId: ch.id, date },
-      textFallback: {
-        text: `Coaster Club park: ${challengeLabel(ch)}. Build one coaster that makes ${ch.riders
-          .map((r) => r.name)
-          .join(', ')} happy. Open on new Reddit or the app to play.`,
-      },
-    });
-    await redis.hSet(`post:${post.id}`, { challengeId: ch.id, date, created: String(nowMs) });
-    await redis.set(key, post.id);
-    made++;
+    const r = await ensureParkPost(ch, nowMs);
+    if (r.created) made++;
+    else skipped++;
   }
   return { made, skipped };
+}
+
+export const HUB_KEY = 'hub:post';
+
+/** The community's pinned start-here post: one per community, pinned on top. */
+export async function ensureHubPost(nowMs = Date.now()): Promise<{ id: string; created: boolean }> {
+  const existing = await redis.get(HUB_KEY);
+  if (existing) return { id: existing, created: false };
+  const claimed = await redis.set(`${HUB_KEY}:lock`, '1', { nx: true, expiration: new Date(nowMs + 60_000) });
+  if (!claimed) return { id: (await redis.get(HUB_KEY)) ?? '', created: false };
+  const post = await reddit.submitCustomPost({
+    subredditName: context.subredditName,
+    title: 'Coaster Club — start here',
+    entry: 'hub',
+    postData: { hub: true },
+    textFallback: { text: 'Coaster Club: a new coaster puzzle every day. Open on new Reddit or the app to play.' },
+  });
+  await redis.hSet(`post:${post.id}`, { hub: '1', challengeId: challengeForDay(dayNumberFor(nowMs)).id, date: utcDateString(nowMs), created: String(nowMs) });
+  await redis.set(HUB_KEY, post.id);
+  try {
+    await post.sticky(1);
+  } catch (error) {
+    console.error(`Could not pin the hub post: ${error}`);
+  }
+  return { id: post.id, created: true };
 }
 
 /** Resolve which challenge a post is running. Falls back to today's. */

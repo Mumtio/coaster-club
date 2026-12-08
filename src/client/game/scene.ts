@@ -140,7 +140,8 @@ export class GameScene {
     this.controls.minZoom = 0.75;
     this.controls.maxZoom = 2.6;
     this.controls.screenSpacePanning = false;
-    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    // Drag moves the park like a map; right-drag turns it.
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
     this.controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_ROTATE };
     this.controls.addEventListener('change', () => this.clampTarget());
     this.resetView(true);
@@ -433,6 +434,9 @@ export class GameScene {
     else this.povHead(false);
   }
 
+  /** Ride playback speed (1, 2 or 4): fast-forwards the simulation, never changes it. */
+  rideRate = 1;
+
   /** Jump to the end of the ride (skip): finish the simulation at once. */
   skipRide() {
     if (!this.ride || this.ride.done) return;
@@ -573,7 +577,7 @@ export class GameScene {
     const r = this.ride;
     if (!r || r.done || !this.path || !this.train) return;
     // Slow motion around the failure in a "what went wrong" replay.
-    let scale = 1;
+    let scale = this.rideRate;
     if (r.slowAt !== undefined && r.sim.t > r.slowAt - 1.2 && r.sim.t < r.slowAt + 2.5) scale = 0.3;
     r.t += dt * scale;
     const events = r.sim.advance(dt * scale);
@@ -592,7 +596,7 @@ export class GameScene {
         r.lastTile = ti;
       }
       if (tile?.type === 'lift' && r.sim.v > 0.5) {
-        r.clackT -= dt;
+        r.clackT -= dt * scale;
         if (r.clackT <= 0) {
           r.cb.onLift?.();
           r.clackT = 0.14;

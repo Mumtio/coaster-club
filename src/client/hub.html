@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, width=device-width, height=device-height, user-scalable=0" />
+    <title>Coaster Club</title>
+  </head>
+  <body>
+    <main class="hub" id="hub">
+      <div class="bg" aria-hidden="true"></div>
+      <header class="head">
+        <h1 class="logo">Coaster Club</h1>
+        <p class="tag">build a ride · please every rider</p>
+      </header>
+
+      <section class="view" id="home">
+        <div class="cols">
+          <article class="panel today">
+            <div class="label">Today’s park</div>
+            <div class="thumb"><span class="day-badge" id="today-num">#—</span></div>
+            <div class="today-row">
+              <div>
+                <h2 id="today-name">Loading…</h2>
+                <div class="faces" id="today-riders"></div>
+              </div>
+            </div>
+            <button class="btn primary" id="play-today">Play</button>
+          </article>
+          <article class="panel picks">
+            <div class="label">Popular parks</div>
+            <div class="pick-list" id="picks"><div class="muted">Looking…</div></div>
+          </article>
+        </div>
+        <nav class="row">
+          <button class="btn soft" id="go-all">All parks</button>
+          <button class="btn soft" id="go-random">Random</button>
+          <button class="btn soft" id="go-make">Build a park</button>
+          <button class="btn soft" id="go-help">How to play</button>
+        </nav>
+      </section>
+
+      <section class="view panel all" id="all" hidden>
+        <div class="all-head">
+          <div class="label">All parks</div>
+          <button class="x" id="all-close" aria-label="Close">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </div>
+        <div class="grid" id="grid"></div>
+      </section>
+
+      <div class="toast" id="toast" role="alert"></div>
+    </main>
+    <script type="module" src="./hub.ts"></script>
+  </body>
+</html>

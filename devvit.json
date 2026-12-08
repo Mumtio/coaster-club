@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "coasterclubdaily",
+  "name": "coasterclubfun",
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -10,6 +10,10 @@
       },
       "game": {
         "entry": "game.html"
+      },
+      "hub": {
+        "entry": "hub.html",
+        "height": "tall"
       }
     }
   },
@@ -46,6 +50,13 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-parks"
+      },
+      {
+        "label": "Coaster Club: pinned start-here post",
+        "description": "Creates the pinned hub post (today's park, every park, make a park)",
+        "location": "subreddit",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/post-hub"
       }
     ]
   },

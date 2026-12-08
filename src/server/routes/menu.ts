@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createDailyPost, createParkPosts } from '../core/post';
+import { createDailyPost, createParkPosts, ensureHubPost, postUrl } from '../core/post';
 
 export const menu = new Hono();
 
@@ -41,5 +41,16 @@ menu.post('/post-parks', async (c) => {
   } catch (error) {
     console.error(`Error creating park posts: ${error}`);
     return c.json<UiResponse>({ showToast: 'Failed to create park posts — try again to continue' }, 400);
+  }
+});
+
+menu.post('/post-hub', async (c) => {
+  try {
+    // The pinned start-here post: today's park, every park, make a park.
+    const post = await ensureHubPost(Date.now());
+    return c.json<UiResponse>({ navigateTo: postUrl(post.id) }, 200);
+  } catch (error) {
+    console.error(`Error creating hub post: ${error}`);
+    return c.json<UiResponse>({ showToast: 'Failed to create the start-here post' }, 400);
   }
 });

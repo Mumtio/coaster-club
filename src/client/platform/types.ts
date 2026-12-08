@@ -1,4 +1,4 @@
-import type { InitResponse, LeaderboardResponse, SubmitResponse } from '../../shared/api';
+import type { InitResponse, LeaderboardResponse, ParksResponse, SubmitResponse } from '../../shared/api';
 
 /** Everything the game needs from its host. One engine, two hosts. */
 export type Platform = {
@@ -13,6 +13,10 @@ export type Platform = {
   openCommunity?(): void;
   /** Optional: publish a player-made park (Reddit creates a post). */
   publishPark?(code: string): Promise<{ ok: boolean; message: string; url?: string }>;
+  /** Optional: which parks have posts, and how many played each (Reddit). */
+  parks?(): Promise<ParksResponse>;
+  /** Optional: go to a park's own post (today's park opens the daily post). */
+  openPark?(challengeId: string): Promise<void>;
   /** Label for the share button. */
   shareLabel: string;
 };

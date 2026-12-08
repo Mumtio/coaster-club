@@ -1,13 +1,14 @@
 import { Hono } from 'hono';
 import type { TriggerResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createDailyPost, createParkPosts } from '../core/post';
+import { createDailyPost, createParkPosts, ensureHubPost } from '../core/post';
 
 export const triggers = new Hono();
 
 triggers.post('/on-app-install', async (c) => {
   try {
     const post = await createDailyPost(Date.now());
+    await ensureHubPost(Date.now()).catch((e) => console.error(`Hub post failed: ${e}`));
     return c.json<TriggerResponse>(
       { status: 'success', message: `Daily post ${post.id} ready in r/${context.subredditName}` },
       200
@@ -18,14 +19,16 @@ triggers.post('/on-app-install', async (c) => {
   }
 });
 
-/** Test community only: on upgrade, post any hand-made park not yet posted. */
-const TEST_SUBREDDIT = 'coasterclubdaily';
+/** Test community only: on upgrade, post the pinned hub and any hand-made park not yet posted. */
+const TEST_SUBREDDIT = 'coasterclubfun';
 
 triggers.post('/on-app-upgrade', async (c) => {
   if (context.subredditName?.toLowerCase() !== TEST_SUBREDDIT) {
     return c.json<TriggerResponse>({ status: 'success', message: 'No park posts outside the test community' }, 200);
   }
   try {
+    await ensureHubPost(Date.now());
+    await createDailyPost(Date.now());
     const r = await createParkPosts(Date.now());
     return c.json<TriggerResponse>({ status: 'success', message: `Park posts: ${r.made} new, ${r.skipped} already up` }, 200);
   } catch (error) {

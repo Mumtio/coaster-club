@@ -7,3 +7,4 @@ dist
 *.pdf
 comp info.txt
 .impeccable
+.playwright-mcp/

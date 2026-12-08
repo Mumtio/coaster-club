@@ -40,7 +40,22 @@ export type InitResponse = {
   /** When the next daily challenge unlocks (ms since epoch). */
   nextAt: number;
   community: string | null;
+  /** The pinned start-here post: practice and park-making only, never ranked. */
+  hub?: boolean;
 };
+
+/** Which parks already have their own post, and how many have played each. */
+export type ParksResponse = {
+  type: 'parks';
+  /** Today's daily park (base id, without a remix suffix). */
+  todayId: string;
+  todayPostId: string | null;
+  posts: Record<string, { postId: string; players: number }>;
+};
+
+/** Open a park's post (created on first use), or today's daily post. */
+export type OpenRequest = { challengeId?: string; today?: boolean };
+export type OpenResponse = { ok: true; url: string; postId: string } | { ok: false; message: string };
 
 export type SubmitRequest = {
   challengeId: string;

@@ -1,7 +1,7 @@
 // Game controller: state machine (intro → build → ride → results) and all UI.
 import * as THREE from 'three';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
-import { challengeLabel } from '../../shared/core/challenges';
+import { CHALLENGES, challengeLabel } from '../../shared/core/challenges';
 import { decodeRoute, encodeRoute } from '../../shared/core/codec';
 import { evaluate, scoreRiders, statsOf, cellKind, HAZARDS, isHazard, type HazardKind } from '../../shared/core/engine';
 import { BUILD_ORDER, PIECES } from '../../shared/core/pieces';
@@ -17,11 +17,28 @@ import { glyphURL } from './hazards';
 import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
 import { explainWish, moodFor, reactionAt, viewSpots, type Mood } from './reactions';
 import { GameScene, detectQuality, type RideOptions } from './scene';
+import { LS_INTENT } from '../intent';
 import { crashPlan, type CrashPlan, type Failure, type RideEvent } from './physics';
 
 type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay' | 'editor';
 
 const LS_SEEN = 'coasterclub:v1:seen';
+const LS_RIDERS = 'coasterclub:v1:riders-open';
+const LS_RATE = 'coasterclub:v1:ride-rate';
+const lsGet = (k: string) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+const lsSet = (k: string, v: string) => {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* ignore */
+  }
+};
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, html = ''): HTMLElementTagNameMap[K] {
@@ -57,6 +74,8 @@ export class App {
   private editor: ParkEditor | null = null;
   private editDraft: Challenge | null = null;
   private testingPark = false;
+  /** Rider wishes panel: open by default on wide screens. */
+  private ridersOpen = lsGet(LS_RIDERS) ? lsGet(LS_RIDERS) === '1' : innerWidth > 820;
   private init!: InitResponse;
   private builder!: Builder;
   private scene!: GameScene;
@@ -110,7 +129,25 @@ export class App {
     if (new URLSearchParams(location.search).has('debug')) (window as unknown as { __cc?: App }).__cc = this;
     this.renderPalette();
     this.renderRiders();
+    this.scene.rideRate = [1, 2, 4].includes(Number(lsGet(LS_RATE))) ? Number(lsGet(LS_RATE)) : 1;
+    this.updateRateBtn();
     this.showIntro();
+    this.runIntent();
+  }
+
+  /** Hub post buttons ("Make a park", "How to play") land here. */
+  private runIntent() {
+    const raw = lsGet(LS_INTENT);
+    if (!raw) return;
+    lsSet(LS_INTENT, '');
+    try {
+      const it = JSON.parse(raw) as { k: string; t: number };
+      if (Date.now() - it.t > 120_000) return;
+      if (it.k === 'create') this.openEditor();
+      else if (it.k === 'help') this.showHelp();
+    } catch {
+      /* ignore */
+    }
   }
 
   // ---------- DOM skeleton ----------
@@ -124,10 +161,16 @@ export class App {
           <div class="top-actions">
             <button class="btn ghost small" id="btn-editpark" hidden>${ICON.back} Edit park</button>
             <div class="coins" id="coins" aria-live="polite"></div>
-            <button class="icon-btn" id="btn-board" aria-label="Leaderboard">${ICON.trophy}</button>
-            <button class="icon-btn" id="btn-help" aria-label="How to play">${ICON.help}</button>
-            <button class="icon-btn" id="btn-music" aria-label="${this.audio.musicOn ? 'Turn music off' : 'Turn music on'}">${this.audio.musicOn ? ICON.music : ICON.musicOff}</button>
-            <button class="icon-btn" id="btn-mute" aria-label="Mute sound">${this.audio.muted ? ICON.mute : ICON.sound}</button>
+            <div class="icon-group">
+              ${this.platform.openPark ? `<button class="icon-btn" id="btn-parks" aria-label="All parks" title="All parks">${ICON.map}</button>` : ''}
+              <button class="icon-btn" id="btn-make" aria-label="Build your own park" title="Build your own park">${ICON.build}</button>
+              <button class="icon-btn" id="btn-board" aria-label="Leaderboard" title="Leaderboard">${ICON.trophy}</button>
+              <button class="icon-btn" id="btn-help" aria-label="How to play" title="How to play">${ICON.help}</button>
+            </div>
+            <div class="icon-group">
+              <button class="icon-btn" id="btn-music" aria-label="${this.audio.musicOn ? 'Turn music off' : 'Turn music on'}">${this.audio.musicOn ? ICON.music : ICON.musicOff}</button>
+              <button class="icon-btn" id="btn-mute" aria-label="Mute sound">${this.audio.muted ? ICON.mute : ICON.sound}</button>
+            </div>
           </div>
         </header>
         <aside class="riders" id="riders" aria-label="Passengers"></aside>
@@ -149,6 +192,7 @@ export class App {
           <div class="tele" id="ride-tel" aria-live="off"><span><b id="tel-v">0</b> km/h</span><span title="Vertical G (front car)">↕ <b id="tel-g">1.0</b>G</span><span title="Sideways G">↔ <b id="tel-s">0.0</b>G</span><span class="air" id="tel-air">Airtime</span></div>
           <div class="ride-btns">
             <button class="chip" id="btn-camera">${ICON.eye}<span>Park view</span></button>
+            <button class="chip" id="btn-rate" aria-label="Ride speed">${ICON.play}<span>1×</span></button>
             <button class="chip" id="btn-skip">${ICON.skip}<span>Skip</span></button>
           </div>
         </div>
@@ -157,8 +201,10 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'btn-undo', 'btn-redo', 'btn-rotate', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
       this.els[id] = q(id);
+    const parks = this.root.querySelector<HTMLElement>('#btn-parks');
+    if (parks) this.els['btn-parks'] = parks;
   }
 
   private setPhase(p: Phase) {
@@ -176,7 +222,8 @@ export class App {
     const H = this.root.clientHeight;
     const narrow = W <= 820 || W / H < 0.8;
     if (this.phase === 'build') {
-      const top = 56 + (narrow ? this.els.riders!.offsetHeight + 4 : 0);
+      const top = 56;
+      // On narrow screens the rider panel floats over a corner; the park stays centred.
       const right = narrow ? 0 : this.els.riders!.offsetWidth + 24;
       const bottom = this.els.toolbar!.offsetHeight + (narrow ? 52 : 48);
       this.scene.setInsets({ top, right, bottom, left: 0 });
@@ -229,6 +276,17 @@ export class App {
     on('btn-view', () => this.scene.resetView());
     on('btn-test', () => this.testRide());
     on('btn-skip', () => this.scene.skipRide());
+    on('btn-rate', () => {
+      const next = this.scene.rideRate >= 4 ? 1 : this.scene.rideRate * 2;
+      this.scene.rideRate = next;
+      lsSet(LS_RATE, String(next));
+      this.updateRateBtn();
+    });
+    on('btn-make', () => {
+      if (this.phase === 'editor') return;
+      this.openEditor();
+    });
+    if (this.els['btn-parks']) on('btn-parks', () => void this.showGallery());
     on('btn-camera', () => {
       const next = this.scene.rideView === 'train' ? 'park' : 'train';
       this.scene.setRideView(next);
@@ -382,9 +440,9 @@ export class App {
   private renderCoins() {
     const cost = this.builder.ev.stats.cost;
     const left = this.ch.budget - cost;
-    this.els.coins!.innerHTML = `${ICON.coin}<b>${cost}</b><span>/ ${this.ch.budget}</span>`;
+    this.els.coins!.innerHTML = `${ICON.coin}<b>${left}</b>`;
     this.els.coins!.classList.toggle('low', left < 15);
-    this.els.coins!.setAttribute('aria-label', `${cost} of ${this.ch.budget} coins spent, ${left} left`);
+    this.els.coins!.setAttribute('aria-label', `${left} of ${this.ch.budget} coins left`);
   }
 
   private renderPalette() {
@@ -429,14 +487,21 @@ export class App {
     const ev = this.builder.ev;
     const el = this.els.riders!;
     const closed = ev.trace.closed;
-    el.innerHTML = `<div class="panel-kicker">${final ? 'Ride report' : 'Passengers'}</div><div class="panel-title">${final ? 'Satisfaction' : 'Predicted satisfaction'}</div>`;
+    el.classList.toggle('open', this.ridersOpen);
+    el.innerHTML = `<button class="panel-head" id="riders-toggle" aria-expanded="${this.ridersOpen}" aria-label="${this.ridersOpen ? 'Hide' : 'Show'} what riders want"><span>Riders want</span>${ICON.chevron}</button>`;
+    el.querySelector('#riders-toggle')!.addEventListener('click', () => {
+      this.ridersOpen = !this.ridersOpen;
+      lsSet(LS_RIDERS, this.ridersOpen ? '1' : '0');
+      this.renderRiders(results, final);
+      this.layout();
+    });
     const list = h('div', { class: 'rider-list' });
     this.ch.riders.forEach((r, i) => {
       const rr = res[i]!;
       const mood = moodFor(rr.score);
       const card = h('button', { class: 'rider', 'aria-label': `${r.name}, ${r.trait}: ${rr.score} percent. Tap to highlight related track.` });
       card.innerHTML = `
-        <div class="rider-top">${portraitSVG(r.look, mood, 40)}<div class="rider-id"><b>${esc(r.name)}</b><span>${esc(r.trait)}</span></div><div class="rider-pct">${rr.score}<small>%</small></div></div>
+        <div class="rider-top">${portraitSVG(r.look, mood, 36)}<div class="rider-id"><b>${esc(r.name)}</b></div><div class="rider-pct">${rr.score}<small>%</small></div></div>
         <div class="bar"><i style="width:${rr.score}%"></i></div>
         <ul class="wishes">${rr.wishes.map((w) => this.wishLi(w, closed || final)).join('')}</ul>`;
       card.addEventListener('click', () => {
@@ -624,14 +689,14 @@ export class App {
     const ov = this.overlay(`
       <div class="card intro">
         <div class="kicker">${ch.number > 0 ? `Daily puzzle · ${fmtDate(init.dateUTC)}` : 'Player-made park'}</div>
-        <h1>${esc(challengeLabel(ch))}</h1>
-        <p class="lede">${esc(ch.tagline)} Build one circuit from the station and back, within <b>${ch.budget} coins</b>.</p>
+        <div class="intro-title"><h1>${esc(challengeLabel(ch))}</h1><span class="coin-chip" aria-label="${ch.budget} coins">${ICON.coin}<b>${ch.budget}</b></span></div>
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, 'neutral', undefined, true, i)).join('')}</div>
         <div class="intro-foot">
           <div class="stats">${stats}</div>
           <div class="intro-btns">
             ${off ? `<button class="btn ghost" id="intro-result">Your ride: <b>${off.score}</b>${off.rank ? ` · #${off.rank}` : ''}</button>` : ''}
-            ${this.testingPark ? '' : `<button class="btn ghost" id="intro-make">${ICON.edit} Make a park</button>`}
+            ${this.testingPark || !this.platform.openPark ? '' : `<button class="btn ghost" id="intro-parks">${ICON.map} All parks</button>`}
+            ${this.testingPark ? '' : `<button class="btn ghost" id="intro-make">${ICON.build} Build a park</button>`}
             <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : ch.number === 0 ? 'Play this park' : firstTime ? 'Start building' : 'Build today’s ride'}</button>
           </div>
         </div>
@@ -646,12 +711,70 @@ export class App {
       this.closeOverlay();
       this.openEditor();
     });
+    ov.querySelector('#intro-parks')?.addEventListener('click', () => {
+      this.audio.unlock();
+      void this.showGallery();
+    });
     ov.querySelector('#intro-result')?.addEventListener('click', () => {
       this.audio.unlock();
       this.closeOverlay();
       this.enterBuild();
       if (this.official) this.showSubmitted(this.official, this.init.streak, this.init.bestStreak, true);
     });
+  }
+
+  // ---------- All parks: each opens its own post ----------
+  private async showGallery() {
+    if (this.phase === 'ride' || this.phase === 'replay' || this.phase === 'editor' || !this.platform.openPark) return;
+    const prev = this.phase;
+    const MOOD: Record<Challenge['mood'], string> = { day: 'Day', sunset: 'Sunset', golden: 'Golden hour', festival: 'Festival', night: 'Night' };
+    const card = (todayId: string, players: Record<string, number>) =>
+      CHALLENGES.map((c) => {
+        const today = c.id === todayId;
+        const n = players[c.id] ?? 0;
+        return `<button class="pk${today ? ' today' : ''}" data-id="${esc(c.id)}">
+          <span class="pk-num">#${String(c.number).padStart(3, '0')}${today ? ' · Today' : ''}</span>
+          <b>${esc(c.name)}</b>
+          <span class="pk-tag">${c.biome === 'canyon' ? 'Canyon' : 'Park'} · ${MOOD[c.mood]}${n ? ` · ${n} played` : ''}</span>
+          <span class="pk-riders">${c.riders.map((r) => portraitSVG(r.look, 'neutral', 30)).join('')}</span>
+        </button>`;
+      }).join('');
+    const ov = this.overlay(`
+      <div class="card gallery">
+        <div class="kicker">All parks</div>
+        <h2>Pick a park</h2>
+        <div class="pk-grid" id="pk-grid">${card('', {})}</div>
+        <div class="result-btns"><button class="btn ghost" id="gal-back" data-x>${ICON.back} Back</button></div>
+      </div>`, 'results-ov');
+    ov.querySelector('#gal-back')?.addEventListener('click', () => {
+      this.closeOverlay();
+      if (prev === 'intro') this.showIntro();
+      else if (prev === 'results' && this.lastEval) this.showResults(this.lastEval);
+      else this.enterBuild();
+    });
+    const bind = () =>
+      ov.querySelectorAll<HTMLButtonElement>('.pk').forEach((el) =>
+        el.addEventListener('click', () => {
+          ov.querySelectorAll<HTMLButtonElement>('.pk').forEach((b) => (b.disabled = true));
+          el.classList.add('busy');
+          void this.platform.openPark!(el.dataset.id ?? '').catch((e: unknown) => {
+            this.toast(e instanceof Error ? e.message : 'Could not open that park.', 'bad');
+            ov.querySelectorAll<HTMLButtonElement>('.pk').forEach((b) => (b.disabled = false));
+            el.classList.remove('busy');
+          });
+        })
+      );
+    bind();
+    try {
+      const info = await this.platform.parks!();
+      const grid = ov.querySelector('#pk-grid');
+      if (!grid) return;
+      const players = Object.fromEntries(Object.entries(info.posts).map(([k, v]) => [k, v.players]));
+      grid.innerHTML = card(info.todayId, players);
+      bind();
+    } catch {
+      /* the plain grid still works */
+    }
   }
 
   // ---------- Level maker ----------
@@ -783,6 +906,15 @@ export class App {
     ov.hidden = false;
     ov.className = `overlay ${cls}`;
     ov.innerHTML = html;
+    // One close cross, top right, standing in for the card's [data-x] button.
+    const x = ov.querySelector<HTMLElement>('[data-x]');
+    const cardEl = ov.querySelector<HTMLElement>('.card');
+    if (x && cardEl) {
+      const btn = h('button', { class: 'card-x', 'aria-label': 'Close' }, ICON.close);
+      btn.addEventListener('click', () => x.click());
+      cardEl.prepend(btn);
+      if (x.dataset.x !== 'keep') x.hidden = true;
+    }
     const first = ov.querySelector<HTMLElement>('button.primary') ?? ov.querySelector<HTMLElement>('button');
     first?.focus({ preventScroll: true });
     return ov;
@@ -910,28 +1042,12 @@ export class App {
 
   private showFailure(f: Failure, ev: Evaluation, plan: CrashPlan) {
     this.setPhase('results');
-    const kmh = (v: number) => Math.round(v * 3.6);
     const title = ({ rollback: 'Rollback', buffer: 'Station overrun', rockfall: 'Hit by falling rocks', gust: 'Blown off the rails', worn: 'Rail snapped', chasm: 'Fell into the gorge' } as Record<string, string>)[f.kind] ?? 'Derailment';
-    const load = f.demand > 0
-      ? `<div class="loadbar" role="img" aria-label="Load ${f.demand.toFixed(0)} kilonewtons against a rating of ${f.rating.toFixed(0)}">
-          <div class="loadbar-fill" style="width:${Math.min(100, (f.demand / Math.max(f.demand, f.rating)) * 100).toFixed(0)}%"></div>
-          <div class="loadbar-mark" style="left:${Math.min(100, (f.rating / Math.max(f.demand, f.rating)) * 100).toFixed(0)}%"></div>
-        </div>
-        <div class="loadnums"><span>Load <b>${f.demand.toFixed(0)} kN</b></span><span>Rated <b>${f.rating.toFixed(0)} kN</b></span></div>`
-      : '';
     const ov = this.overlay(`
       <div class="card results failure">
-        <div class="kicker">What went wrong · crash test</div>
+        <div class="kicker">Crash test</div>
         <h2>${title}</h2>
-        <dl class="fail-facts">
-          <div><dt>Part</dt><dd>${esc(f.component)}</dd></div>
-          <div><dt>Speed</dt><dd>${kmh(f.speed)} km/h</dd></div>
-          <div><dt>Where</dt><dd>${esc(PIECES[plan.tiles[f.tile]?.type ?? 'straight'].name)} (tile ${f.tile + 1})</dd></div>
-        </dl>
-        ${load}
-        <p>${esc(f.cause)}</p>
-        <p class="rule-line"><b>The rule:</b> ${esc(ev.error?.message ?? '')}</p>
-        <p class="fineprint">Crash tests are for learning only — scores always use the puzzle rules, never the simulation.</p>
+        <p class="rule-line">${esc(ev.error?.message ?? f.cause)}</p>
         <div class="result-btns">
           <button class="btn ghost" id="fail-replay">${ICON.play} Replay in slow motion</button>
           <button class="btn primary" id="fail-fix">${ICON.back} Fix the track</button>
@@ -969,6 +1085,14 @@ export class App {
   private updateCameraBtn() {
     const b = this.els['btn-camera']!;
     b.innerHTML = this.scene.rideView === 'train' ? `${ICON.eye}<span>Park view</span>` : `${ICON.train}<span>Train view</span>`;
+  }
+
+  private updateRateBtn() {
+    const r = this.scene.rideRate;
+    const b = this.els['btn-rate']!;
+    b.innerHTML = `${r > 1 ? ICON.skip : ICON.play}<span>${r}×</span>`;
+    b.setAttribute('aria-label', `Ride speed ${r} times. Tap to change.`);
+    b.classList.toggle('on', r > 1);
   }
 
   private renderPips(speed: number, name: string) {
@@ -1035,7 +1159,7 @@ export class App {
     const ch = this.ch;
     ev.riders.forEach((r, i) => this.scene.train?.setMood(i, moodFor(r.score)));
     const off = this.official;
-    const canSubmit = !off && !this.testingPark;
+    const canSubmit = !off && !this.testingPark && !this.init.hub;
     const ov = this.overlay(`
       <div class="card results">
         <div class="kicker">Ride report · ${esc(challengeLabel(ch))}</div>
@@ -1048,9 +1172,9 @@ export class App {
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, moodFor(ev.riders[i]!.score), ev.riders[i], true, i)).join('')}</div>
         <p class="hint-line" id="explain">Tap a wish to see which piece caused it.</p>
         <div class="result-btns">
-          <button class="btn ghost" id="res-edit">${ICON.back} Keep editing</button>
+          <button class="btn ghost" id="res-edit" data-x="keep">${ICON.back} Keep editing</button>
           <button class="btn ghost" id="res-replay">${ICON.play} Watch again</button>
-          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
+          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : this.init.hub && this.platform.openPark ? `<button class="btn primary" id="res-parks">${ICON.map} Play a ranked park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
         </div>
       </div>`, 'results-ov');
     this.countUp(ov.querySelector('#count')!, ev.score);
@@ -1086,6 +1210,7 @@ export class App {
     ov.querySelector('#res-submit')?.addEventListener('click', (e) => void this.submit(e.currentTarget as HTMLButtonElement));
     ov.querySelector('#res-publish')?.addEventListener('click', (e) => void this.publishPark(e.currentTarget as HTMLButtonElement));
     ov.querySelector('#res-board')?.addEventListener('click', () => void this.showLeaderboard());
+    ov.querySelector('#res-parks')?.addEventListener('click', () => void this.showGallery());
   }
 
   private countUp(el: Element, to: number) {
@@ -1168,7 +1293,7 @@ export class App {
   private async showLeaderboard() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     const prevPhase = this.phase;
-    const ov = this.overlay(`<div class="card board"><div class="kicker">Leaderboard · ${esc(challengeLabel(this.ch))}</div><h2>Today’s best designs</h2><div class="board-list" id="board-list"><div class="muted">Loading…</div></div><div class="result-btns"><button class="btn ghost" id="board-close">${ICON.back} Back</button></div></div>`, 'results-ov');
+    const ov = this.overlay(`<div class="card board"><div class="kicker">Leaderboard · ${esc(challengeLabel(this.ch))}</div><h2>Today’s best designs</h2><div class="board-list" id="board-list"><div class="muted">Loading…</div></div><div class="result-btns"><button class="btn ghost" id="board-close" data-x>${ICON.back} Back</button></div></div>`, 'results-ov');
     ov.querySelector('#board-close')?.addEventListener('click', () => {
       this.closeOverlay();
       if (prevPhase === 'intro') this.showIntro();
@@ -1268,8 +1393,8 @@ export class App {
           <div class="hp-faces">${ch.riders.map((r) => portraitSVG(r.look, 'happy', 40)).join('')}</div>
           <p><b>Score</b> = 60% average rider + 40% <b>least happy</b> rider. Leave no one out.</p>
         </div>
-        <div class="hp-keys"><span><kbd>Drag</kbd> move</span><span><kbd>Pinch</kbd>/<kbd>Wheel</kbd> zoom</span><span><kbd>R</kbd> rotate</span><span><kbd>Del</kbd> remove</span><span><kbd>Ctrl Z</kbd> undo</span></div>
-        <div class="result-btns"><button class="btn primary" id="help-close">Got it</button></div>
+        <div class="hp-keys"><span><kbd>Drag</kbd> move</span><span><kbd>Right-drag</kbd> turn</span><span><kbd>Pinch</kbd>/<kbd>Wheel</kbd> zoom</span><span><kbd>R</kbd> rotate</span><span><kbd>Del</kbd> remove</span><span><kbd>Ctrl Z</kbd> undo</span></div>
+        <div class="result-btns"><button class="btn primary" id="help-close" data-x>Got it</button></div>
       </div>`, 'results-ov');
     ov.querySelector('#help-close')?.addEventListener('click', () => {
       this.closeOverlay();
