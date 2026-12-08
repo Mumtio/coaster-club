@@ -2,7 +2,7 @@
 import './hub.css';
 import { navigateTo, requestExpandedMode } from '@devvit/web/client';
 import type { ParksResponse } from '../shared/api';
-import { CHALLENGES, challengeForDay, dayNumberFor } from '../shared/core/challenges';
+import { DRAW_CHALLENGES as CHALLENGES, challengeForDay, dayNumberFor } from '../shared/core/challenges';
 import type { Challenge } from '../shared/core/types';
 import { portraitSVG } from './game/portrait';
 import { LS_INTENT } from './intent';

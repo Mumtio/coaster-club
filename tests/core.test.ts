@@ -119,7 +119,7 @@ test('hazard cells enforce their rules', () => {
 
 test('canyon days score below 100 and count hazards', () => {
   for (const id of ['red-rock-gorge', 'dust-devil-mesa']) {
-    const ch = challengeById(id)!;
+    const ch = CHALLENGES.find((c) => c.id === id)!;
     const ev = evaluate(ch, ch.witness);
     assert.ok(ev.valid && ev.score < 100, id);
     assert.ok(ev.stats.hazards >= 1, `${id} witness rides through a hazard`);

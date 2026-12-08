@@ -1,7 +1,7 @@
 // Standalone web host: the original Coaster Club release.
 // Daily challenge by UTC date, drafts/results/streak in localStorage.
 import { decodePark } from '../../shared/core/custom';
-import { challengeForDay, dayNumberFor, publicChallenge, utcDateString, challengeById, CHALLENGES } from '../../shared/core/challenges';
+import { challengeForDay, dayNumberFor, publicChallenge, utcDateString, challengeById, DRAW_CHALLENGES as CHALLENGES } from '../../shared/core/challenges';
 import { decodeRoute } from '../../shared/core/codec';
 import { evaluate } from '../../shared/core/engine';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';

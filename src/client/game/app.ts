@@ -1,7 +1,7 @@
 // Game controller: state machine (intro → build → ride → results) and all UI.
 import * as THREE from 'three';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
-import { CHALLENGES, challengeLabel } from '../../shared/core/challenges';
+import { DRAW_CHALLENGES as CHALLENGES, challengeLabel } from '../../shared/core/challenges';
 import { decodeRoute, encodeRoute } from '../../shared/core/codec';
 import { evaluate, scoreRiders, statsOf, cellKind, HAZARDS, isHazard, type HazardKind } from '../../shared/core/engine';
 import { BUILD_ORDER, PIECES } from '../../shared/core/pieces';

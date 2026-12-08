@@ -1,6 +1,7 @@
 import { RIDERS, RIDER_POOL } from './riders';
 import { decodeRoute } from './codec';
 import type { Challenge, Dir, Route, BuildPiece } from './types';
+import { DRAW_PARKS } from './drawParks';
 
 // Terrain legend: '.' grass  '~' water  '#' rocks  't' old tree  '=' bridge (buildable water)  '^' hill (track must be raised)
 
@@ -288,11 +289,19 @@ function rng(seed: number): () => number {
  * hand-authored park (same map, inventory and verified witness route — so the
  * day is always solvable) with a fresh trio of riders.
  */
+/** Parks with a proven drawn circuit, each with its checkpoint orbs. */
+export const DRAW_CHALLENGES: Challenge[] = CHALLENGES.filter((c) => DRAW_PARKS[c.id]).map((c, i) => ({
+  ...c,
+  number: i + 1,
+  orbs: DRAW_PARKS[c.id]!.orbs,
+  drawWitness: DRAW_PARKS[c.id]!.witness,
+}));
+
 export function challengeForDay(day: number): Challenge {
   const n = Math.max(1, Math.floor(day));
-  const base = CHALLENGES[(n - 1) % CHALLENGES.length];
+  const base = DRAW_CHALLENGES[(n - 1) % DRAW_CHALLENGES.length];
   if (!base) throw new Error('no challenges');
-  if (n <= CHALLENGES.length) return base;
+  if (n <= DRAW_CHALLENGES.length) return base;
   const r = rng(n * 2654435761);
   // Riders who want hazards only visit parks that have enough of them.
   const hazardCells = base.terrain.rows.join('').replace(/[^!gwv]/g, '').length;
@@ -312,7 +321,7 @@ export function challengeForDay(day: number): Challenge {
 }
 
 export function challengeById(id: string): Challenge | null {
-  const direct = CHALLENGES.find((c) => c.id === id);
+  const direct = DRAW_CHALLENGES.find((c) => c.id === id);
   if (direct) return direct;
   const m = /-r(\d+)$/.exec(id);
   if (m) {
@@ -324,7 +333,8 @@ export function challengeById(id: string): Challenge | null {
 
 /** The public view of a challenge: the witness route stays on the server. */
 export function publicChallenge(ch: Challenge): Challenge {
-  return { ...ch, witness: [] as Route };
+  const { drawWitness: _w, ...rest } = ch;
+  return { ...rest, witness: [] as Route };
 }
 
 export const challengeLabel = (ch: Challenge): string =>

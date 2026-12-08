@@ -1,6 +1,6 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import {
-  CHALLENGES,
+  DRAW_CHALLENGES as CHALLENGES,
   challengeById,
   challengeForDay,
   challengeLabel,
