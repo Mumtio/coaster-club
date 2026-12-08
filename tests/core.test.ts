@@ -128,13 +128,16 @@ test('canyon days score below 100 and count hazards', () => {
 
 test('custom park codes round-trip and reject bad or unsolvable parks', async () => {
   const { encodePark, decodePark } = await import('../src/shared/core/custom');
-  const code = encodePark(river);
+  const drawRiver = challengeById('river-run')!;
+  const code = encodePark(drawRiver);
   const back = decodePark(code);
   assert.ok(back, 'river run round-trips');
   assert.deepEqual(back!.terrain.rows, river.terrain.rows);
-  assert.equal(evaluate(back!, back!.witness).score, evaluate(river, river.witness).score);
-  assert.equal(decodePark(encodePark({ ...river, witness: [] })), null, 'no witness: unsolvable, rejected');
+  assert.deepEqual(back!.orbs, drawRiver.orbs);
+  assert.equal(decodePark(encodePark({ ...drawRiver, drawWitness: '' })), null, 'no witness: unsolvable, rejected');
+  assert.equal(decodePark(encodePark({ ...drawRiver, orbs: [] })), null, 'a park needs at least one orb');
+  assert.equal(decodePark(encodePark({ ...drawRiver, orbs: [{ x: 0, z: 3, h: 4 }] })), null, 'the witness must pass every orb');
   assert.equal(decodePark('not-a-code'), null);
-  assert.equal(decodePark(encodePark({ ...river, budget: 5000 })), null, 'budget out of range');
+  assert.equal(decodePark(encodePark({ ...challengeById("river-run")!, budget: 5000 })), null, 'budget out of range');
   assert.equal(decodePark(encodePark({ ...river, terrain: { ...river.terrain, rows: river.terrain.rows.map((r) => r.replace('.', 'X')) } })), null, 'bad legend');
 });

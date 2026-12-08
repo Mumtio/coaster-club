@@ -3,7 +3,8 @@
 // shared park is solvable. Used by the browser and by the server.
 import { RIDERS } from './riders';
 import { decodeRoute, encodeRoute } from './codec';
-import { evaluate } from './engine';
+import { decodeDraw } from './draw';
+import { simulateDraw } from './drawSim';
 import type { BuildPiece, Challenge, Inventory } from './types';
 
 export const CUSTOM_LIMITS = { minW: 5, maxW: 8, minH: 4, maxH: 6, minBudget: 60, maxBudget: 300 };
@@ -21,7 +22,9 @@ type Wire = {
   c: number; // budget
   i: number[]; // inventory: lift, drop, loop, scenic, brake
   r: string[]; // rider ids
-  w: string; // witness route code
+  w: string; // witness route code (tile game, kept for old links)
+  o: [number, number, number][]; // checkpoint orbs: x·4, z·4, h·4
+  d: string; // drawn witness: a clean ride through every orb
 };
 
 const b64 = {
@@ -67,6 +70,8 @@ export function encodePark(ch: Challenge): string {
     i: PIECE_KEYS.map((k) => inv[k] ?? 0),
     r: ch.riders.map((r) => r.id),
     w: encodeRoute(ch.witness),
+    o: (ch.orbs ?? []).map((o) => [Math.round(o.x * 4), Math.round(o.z * 4), Math.round(o.h * 4)]),
+    d: ch.drawWitness ?? '',
   };
   return b64.enc(JSON.stringify(w));
 }
@@ -124,6 +129,16 @@ export function decodePark(code: string, opts: { requireWitness?: boolean } = {}
   const biome = w.b === 'canyon' ? 'canyon' : 'park';
   const name = cleanName(typeof w.n === 'string' ? w.n : '');
   const witness = typeof w.w === 'string' ? decodeRoute(w.w) : null;
+  if (!Array.isArray(w.o) || w.o.length < 1 || w.o.length > 6) return null;
+  const orbs = [];
+  for (const o of w.o) {
+    const x = int(o?.[0], 0, (width - 1) * 4);
+    const z = int(o?.[1], 0, (height - 1) * 4);
+    const h = int(o?.[2], 0, 16);
+    if (x === null || z === null || h === null) return null;
+    orbs.push({ x: x / 4, z: z / 4, h: h / 4 });
+  }
+  const drawn = typeof w.d === 'string' ? decodeDraw(w.d) : null;
   const ch: Challenge = {
     id: `custom-${hash(code)}`,
     number: 0,
@@ -139,9 +154,11 @@ export function decodePark(code: string, opts: { requireWitness?: boolean } = {}
     limits: { maxHeight: 2, maxApproachSpeed: 2, minTiles: 8 },
     riders: riders as Challenge['riders'],
     witness: witness ?? [],
+    orbs,
+    drawWitness: typeof w.d === 'string' ? w.d : '',
   };
   if (opts.requireWitness !== false) {
-    if (!witness || !evaluate(ch, witness).valid) return null;
+    if (!drawn || !simulateDraw(ch, drawn).ok) return null;
   }
   return ch;
 }
@@ -164,5 +181,6 @@ export function blankPark(from?: Challenge): Challenge {
     limits: { maxHeight: 2, maxApproachSpeed: 2, minTiles: 8 },
     riders: base ? base.riders.slice() : [RIDERS.maya, RIDERS.noah, RIDERS.iris],
     witness: [],
+    orbs: base?.orbs ? base.orbs.map((o) => ({ ...o })) : [],
   };
 }

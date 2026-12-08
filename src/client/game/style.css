@@ -446,3 +446,4 @@ a.btn { text-decoration: none; }
 .tele .orbs { display: inline-flex; align-items: center; gap: 6px; }
 .test:not(.ready) { opacity: 0.55; }
 .test.ready { animation: pulse 1.4s ease 2; }
+.ed-orb { display: inline-block; width: 16px; height: 16px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff6c9, #ffd866 45%, #e0a91e); box-shadow: 0 0 0 3px rgba(255, 216, 102, 0.4); }

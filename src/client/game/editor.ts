@@ -10,7 +10,7 @@ import { ICON } from './icons';
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-type Brush = '.' | '~' | '=' | '^' | '#' | 't' | '!' | 'g' | 'w' | 'v' | 'eye' | 'station';
+type Brush = '.' | '~' | '=' | '^' | '#' | 't' | '!' | 'g' | 'w' | 'v' | 'eye' | 'station' | 'orb';
 
 const TERRAIN: { b: Brush; name: string; color: string }[] = [
   { b: '.', name: 'Grass', color: '#7fa65a' },
@@ -37,7 +37,9 @@ export type EditorCallbacks = {
 };
 
 export class ParkEditor {
-  brush: Brush = '!';
+  brush: Brush = 'orb';
+  /** Height for new orbs, in levels (0 = at the ground). */
+  orbH = 1.5;
 
   constructor(
     private host: HTMLElement,
@@ -66,6 +68,20 @@ export class ParkEditor {
       }
       const rows = ch.terrain.rows.map((r, j) => (j === y ? r.slice(0, x) + '.' + r.slice(x + 1) : r));
       this.set({ station: { x, y }, terrain: { ...ch.terrain, rows } });
+      return true;
+    }
+    if (this.brush === 'orb') {
+      const orbs = ch.orbs ?? [];
+      const has = orbs.some((o) => o.x === x && o.z === y);
+      if (!has && orbs.length >= 6) {
+        this.cb.toast('Up to 6 orbs.', 'bad');
+        return false;
+      }
+      if (!has && isStation) {
+        this.cb.toast('Orbs can’t sit in the station.', 'bad');
+        return false;
+      }
+      this.set({ orbs: has ? orbs.filter((o) => !(o.x === x && o.z === y)) : [...orbs, { x, z: y, h: this.orbH }] });
       return true;
     }
     if (this.brush === 'eye') {
@@ -130,6 +146,7 @@ export class ParkEditor {
     const terrain = TERRAIN.map((t) => chip(t.b, `<i style="background:${t.color}"></i>`, t.name, t.name)).join('');
     const hazards = HAZARD_BRUSH.map((h) => chip(h.b, `<img src="${glyphURL(h.kind)}" alt="">`, HAZARDS[h.kind].name, HAZARDS[h.kind].rule)).join('');
     const tools =
+      chip('orb', `<i class="ed-orb"></i>`, 'Orb', 'Tap to add or remove a checkpoint orb') +
       chip('eye', `<i class="ed-eye">${ICON.eye}</i>`, 'Viewpoint', 'Tap to add or remove a viewpoint') +
       chip('station', `<i class="ed-st"></i>`, 'Station', 'Tap to move the station');
     this.host.innerHTML = `
@@ -145,7 +162,7 @@ export class ParkEditor {
         <div class="ed-row ed-settings">
           <div class="ed-set"><span>Width</span><button data-act="w-" aria-label="Narrower">−</button><b>${ch.terrain.width}</b><button data-act="w+" aria-label="Wider">+</button></div>
           <div class="ed-set"><span>Depth</span><button data-act="h-" aria-label="Shallower">−</button><b>${ch.terrain.height}</b><button data-act="h+" aria-label="Deeper">+</button></div>
-          <div class="ed-set"><span>Budget</span><button data-act="c-">−</button><b>${ICON.coin}${ch.budget}</b><button data-act="c+">+</button></div>
+          <div class="ed-set"><span>Orb height</span><button data-act="o-" aria-label="Lower">−</button><b>${this.orbH}</b><button data-act="o+" aria-label="Higher">+</button></div>
           <div class="ed-set"><span>Light</span><button data-act="mood">${MOOD_NAME[ch.mood]}</button></div>
           <div class="ed-set"><span>Land</span><button data-act="biome">${ch.biome === 'canyon' ? 'Canyon' : 'Park'}</button></div>
           <div class="ed-set ed-riders"><span>Riders</span>${ch.riders.map((r, i) => `<button class="ed-rider" data-rider="${i}" title="${r.name}, ${r.trait}: tap to change">${portraitSVG(r.look, 'happy', 30)}<small>${r.name}</small></button>`).join('')}</div>
@@ -166,15 +183,18 @@ export class ParkEditor {
     this.host.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((b) =>
       b.addEventListener('click', () => {
         const a = b.dataset.act;
-        const L = CUSTOM_LIMITS;
         if (a === 'exit') this.cb.exit();
-        else if (a === 'test') this.cb.test({ ...this.ch, name: cleanName(name.value) });
+        else if (a === 'test') {
+          if (!(this.ch.orbs ?? []).length) this.cb.toast('Add at least one orb first.', 'bad');
+          else this.cb.test({ ...this.ch, name: cleanName(name.value) });
+        } else if (a === 'o-' || a === 'o+') {
+          this.orbH = Math.max(0, Math.min(4, this.orbH + (a === 'o+' ? 0.5 : -0.5)));
+          this.render();
+        }
         else if (a === 'w-') this.resize(-1, 0);
         else if (a === 'w+') this.resize(1, 0);
         else if (a === 'h-') this.resize(0, -1);
         else if (a === 'h+') this.resize(0, 1);
-        else if (a === 'c-') this.set({ budget: Math.max(L.minBudget, ch.budget - 10) });
-        else if (a === 'c+') this.set({ budget: Math.min(L.maxBudget, ch.budget + 10) });
         else if (a === 'mood') this.set({ mood: MOODS[(MOODS.indexOf(ch.mood) + 1) % MOODS.length]! });
         else if (a === 'biome') this.set({ biome: ch.biome === 'canyon' ? 'park' : 'canyon' });
       }),
