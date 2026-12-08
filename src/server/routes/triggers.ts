@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { TriggerResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
-import { createDailyPost, createParkPosts, ensureHubPost } from '../core/post';
+import { createDailyPost, ensureHubPost } from '../core/post';
 
 export const triggers = new Hono();
 
@@ -20,17 +20,17 @@ triggers.post('/on-app-install', async (c) => {
 });
 
 /** Test community only: on upgrade, post the pinned hub and any hand-made park not yet posted. */
-const TEST_SUBREDDIT = 'coasterclubfun';
+const TEST_SUBREDDIT = 'coasterclubdraw';
 
 triggers.post('/on-app-upgrade', async (c) => {
   if (context.subredditName?.toLowerCase() !== TEST_SUBREDDIT) {
     return c.json<TriggerResponse>({ status: 'success', message: 'No park posts outside the test community' }, 200);
   }
   try {
+    // No mass posting (spam risk): only the hub and today's post. Park posts are made on first open.
     await ensureHubPost(Date.now());
     await createDailyPost(Date.now());
-    const r = await createParkPosts(Date.now());
-    return c.json<TriggerResponse>({ status: 'success', message: `Park posts: ${r.made} new, ${r.skipped} already up` }, 200);
+    return c.json<TriggerResponse>({ status: 'success', message: 'Hub and daily post ready' }, 200);
   } catch (error) {
     console.error(`Error creating park posts: ${error}`);
     return c.json<TriggerResponse>({ status: 'error', message: 'Failed to create park posts' }, 400);

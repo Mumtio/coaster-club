@@ -5,7 +5,7 @@ import type { Mood } from './reactions';
 import { faceTexture } from './textures';
 import { buildCar } from './carModel';
 import type { TrainPath } from './track';
-import type { Body } from './physics';
+import type { Body } from '../../shared/core/physics';
 
 type Car = {
   root: THREE.Group;

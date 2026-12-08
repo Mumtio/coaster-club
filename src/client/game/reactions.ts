@@ -109,4 +109,5 @@ export function explainWish(ev: Evaluation, wr: WishResult, ch?: Challenge): { c
     case 'hazards':
       return { cells: [], hint: met ? `${verb}: ${actual} hazard(s) braved.` : 'Ride through a hazard cell (the striped warning cells), obeying its rule.' };
   }
+  return { cells: [], hint: `${verb}: ${wish.label} (${actual}).` };
 }

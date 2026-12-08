@@ -13,7 +13,7 @@ import { World, type Quality } from './world';
 import { PIECE_COLORS, TILE, HILL, TrainPath, buildTileMesh, cellCenter, displayTiles, ghostMaterial, LEVEL, BASE } from './track';
 import { badgeTexture } from './textures';
 import { Train } from './train';
-import { PHYS, RideSim, type Failure, type HazardFail, type RideEvent } from './physics';
+import { PHYS, RideSim, type Failure, type HazardFail, type RideEvent } from '../../shared/core/physics';
 
 export type MarkerState = {
   hover?: { x: number; y: number } | null;

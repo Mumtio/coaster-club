@@ -8,8 +8,8 @@
 //
 // This is presentation only. Puzzle scoring stays on the integer rules in
 // src/shared/core so the daily leaderboard is identical on every device.
-import type { Challenge, Evaluation, PieceType, Route, TileTrace } from '../../shared/core/types';
-import { exitDir } from '../../shared/core/pieces';
+import type { Challenge, Evaluation, PieceType, Route, TileTrace } from './types';
+import { exitDir } from './pieces';
 
 export type Vec = { x: number; y: number; z: number };
 
@@ -256,7 +256,7 @@ export function flightStep(b: Body, dt: number, g: number, ground: (x: number, z
 }
 
 // ---------- the ride ----------
-export type FailureKind = 'derail-side' | 'derail-up' | 'derail-down' | 'buffer' | 'rollback' | 'rockfall' | 'gust' | 'worn' | 'chasm';
+export type FailureKind = 'derail-side' | 'derail-up' | 'derail-down' | 'buffer' | 'rollback' | 'rockfall' | 'gust' | 'worn' | 'chasm' | 'crash';
 export type HazardFail = 'rockfall' | 'gust' | 'worn' | 'chasm';
 
 export type Failure = {
@@ -275,7 +275,13 @@ export type Failure = {
 
 export type RiderG = { up: number; side: number; fwd: number };
 
-export type RideEvent = { type: 'derail' | 'impact' | 'splash' | 'buffer' | 'rollback'; car?: number };
+export type RideEvent = { type: 'derail' | 'impact' | 'splash' | 'buffer' | 'rollback' | 'orb'; car?: number; orb?: number };
+
+/**
+ * A rule checked when the lead car reaches arc length `s` (world units):
+ * a hazard with a speed window, or an obstacle the track runs into.
+ */
+export type RideCheck = { s: number; kind: HazardFail | 'crash'; minV?: number; maxV?: number; name?: string };
 
 export type SimOptions = {
   closed: boolean;
@@ -287,6 +293,12 @@ export type SimOptions = {
   ground?: (x: number, z: number) => { y: number; water: boolean };
   /** Crash test for a hazard rule: fail on this tile in this way. */
   hazard?: { tile: number; kind: HazardFail };
+  /** Drawn tracks: rules checked as the lead car passes them, sorted by s. */
+  checks?: RideCheck[];
+  /** Drawn tracks: checkpoint orbs (world units) the lead car must pass. */
+  orbs?: Vec[];
+  /** Orb radius, world units. */
+  orbR?: number;
 };
 
 export class RideSim {
@@ -307,6 +319,12 @@ export class RideSim {
   topSpeed = 0;
   airtime: number[] = [];
   bodies: Body[] = [];
+  /** Which checkpoint orbs the lead car has passed. */
+  orbHit: boolean[] = [];
+  private checks: RideCheck[] = [];
+  private nextCheck = 0;
+  private orbs: Vec[] = [];
+  private orbR = 0.9;
   private acc = 0;
   private endS: number;
   stationEntryV = -1;
@@ -322,6 +340,10 @@ export class RideSim {
     this.losses = opts.losses ?? { crr: PHYS.CRR, cda: PHYS.CDA };
     this.ground = opts.ground ?? (() => ({ y: 0, water: false }));
     this.hazard = opts.hazard ?? null;
+    this.checks = (opts.checks ?? []).map((c) => ({ ...c, s: c.s * PHYS.SCALE }));
+    this.orbs = (opts.orbs ?? []).map((o) => mul(o, PHYS.SCALE));
+    this.orbR = (opts.orbR ?? 0.9) * PHYS.SCALE;
+    this.orbHit = this.orbs.map(() => false);
     for (let i = 0; i < PHYS.CARS; i++) {
       this.g.push({ up: 1, side: 0, fwd: 0 });
       this.airtime.push(0);
@@ -434,6 +456,28 @@ export class RideSim {
       if (p.tile === hz.tile && p.u >= (hz.kind === 'chasm' ? 0.35 : 0.5)) return this.hazardFail(hz.kind);
     }
 
+    // Drawn tracks: checkpoint orbs and per-place rules at the lead car.
+    if (!this.failure && (this.orbs.length || this.checks.length)) {
+      const lead = this.carS(0);
+      if (this.orbs.length) {
+        const p = tr.frame(lead).pos;
+        this.orbs.forEach((o, k) => {
+          if (!this.orbHit[k] && len(sub(o, p)) <= this.orbR) {
+            this.orbHit[k] = true;
+            this.events.push({ type: 'orb', orb: k });
+          }
+        });
+      }
+      while (this.nextCheck < this.checks.length && this.checks[this.nextCheck]!.s <= lead && lead < tr.length) {
+        const c = this.checks[this.nextCheck++]!;
+        const v = Math.abs(this.v);
+        const bad = (c.minV !== undefined && v < c.minV) || (c.maxV !== undefined && v > c.maxV) || (c.minV === undefined && c.maxV === undefined);
+        if (!bad) continue;
+        if (c.kind === 'crash') return this.obstacleCrash(c.name ?? 'an obstacle');
+        return this.hazardFail(c.kind);
+      }
+    }
+
     // Rider G and wheel checks.
     for (let i = 0; i < CARS; i++) {
       const f = tr.frame(this.carS(i));
@@ -518,6 +562,20 @@ export class RideSim {
       this.bodies.push({ pos: add(mul(f.pos, 1 / S), mul(f.up, 0.06)), vel, q: quatFromBasis(f.side, f.up, back), w, resting: false, splashed: false, hits: 0 });
     }
     this.phase = 'flight';
+  }
+
+  /** The track runs into something solid: the train stops dead and is thrown. */
+  private obstacleCrash(name: string) {
+    this.derail('derail-side', 0, 0, 0);
+    this.events.pop();
+    const f = this.failure!;
+    f.kind = 'crash';
+    f.component = name;
+    f.cause = `The track runs into ${name}. Raise it or go around.`;
+    this.bodies.forEach((b, i) => {
+      b.vel = add(mul(b.vel, 0.25), v3(0, 0.15 * (3 - i), 0));
+    });
+    this.events.push({ type: 'impact', car: 0 });
   }
 
   /** Act out a hazard rule: the cause is the hazard, not an overloaded wheel. */

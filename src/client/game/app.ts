@@ -18,7 +18,7 @@ import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
 import { explainWish, moodFor, reactionAt, viewSpots, type Mood } from './reactions';
 import { GameScene, detectQuality, type RideOptions } from './scene';
 import { LS_INTENT } from '../intent';
-import { crashPlan, type CrashPlan, type Failure, type RideEvent } from './physics';
+import { crashPlan, type CrashPlan, type Failure, type RideEvent } from '../../shared/core/physics';
 
 type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay' | 'editor';
 

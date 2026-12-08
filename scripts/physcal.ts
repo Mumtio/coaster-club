@@ -2,7 +2,7 @@
 import { CHALLENGES, challengeForDay } from '../src/shared/core/challenges';
 import { evaluate } from '../src/shared/core/engine';
 import { TrainPath, TILE } from '../src/client/game/track';
-import { RideSim, crashPlan } from '../src/client/game/physics';
+import { RideSim, crashPlan } from '../src/shared/core/physics';
 import type { Challenge, Route, TileTrace } from '../src/shared/core/types';
 
 export function ride(ch: Challenge, tiles: TileTrace[], closed: boolean) {

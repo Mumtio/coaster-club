@@ -1,6 +1,6 @@
 {
   "$schema": "https://developers.reddit.com/schema/config-file.v1.json",
-  "name": "coasterclubfun",
+  "name": "coasterclubdraw",
   "post": {
     "dir": "dist/client",
     "entrypoints": {
@@ -45,13 +45,6 @@
         "endpoint": "/internal/menu/post-create-new"
       },
       {
-        "label": "Coaster Club: post every park",
-        "description": "Creates one playable post per park (skips parks already posted)",
-        "location": "subreddit",
-        "forUserType": "moderator",
-        "endpoint": "/internal/menu/post-parks"
-      },
-      {
         "label": "Coaster Club: pinned start-here post",
         "description": "Creates the pinned hub post (today's park, every park, make a park)",
         "location": "subreddit",
@@ -77,6 +70,6 @@
     "dev": "vite build --watch"
   },
   "dev": {
-    "subreddit": "coasterclubdaily_dev3"
+    "subreddit": "coasterclubdraw_dev"
   }
 }

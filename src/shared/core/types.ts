@@ -64,7 +64,15 @@ export type Metric =
   | 'approachSpeed'
   | 'cost'
   /** Hazard cells ridden through. */
-  | 'hazards';
+  | 'hazards'
+  // Drawn tracks: measured from the physics ride.
+  | 'topKmh'
+  | 'airtime'
+  | 'peakG'
+  | 'sideG'
+  | 'height'
+  | 'trackLen'
+  | 'views';
 
 export type Op = '>=' | '<=' | '==';
 
@@ -129,7 +137,13 @@ export type Challenge = {
   riders: Rider[];
   /** A legal, hand-checked route. Proves the puzzle is solvable. */
   witness: Route;
+  /** Drawn tracks: checkpoint orbs, in cell units (x, z) and height levels. */
+  orbs?: Orb[];
+  /** Drawn tracks: an encoded track that passes every orb cleanly. */
+  drawWitness?: string;
 };
+
+export type Orb = { x: number; z: number; h: number };
 
 export type TileTrace = {
   x: number;

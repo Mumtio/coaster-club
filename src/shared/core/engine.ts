@@ -289,7 +289,7 @@ export function scoreRiders(ch: Challenge, stats: RideStats): RiderResult[] {
   return ch.riders.map((r) => {
     let score = 0;
     const wishes = r.wishes.map((w) => {
-      const actual = stats[w.metric];
+      const actual = (stats as Record<string, number>)[w.metric] ?? 0;
       const met = cmp(actual, w.op, w.value);
       if (met) score += w.points;
       return { wish: w, met, actual };

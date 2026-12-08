@@ -6,7 +6,7 @@ import { CHALLENGES, challengeForDay } from '../src/shared/core/challenges';
 import { evaluate } from '../src/shared/core/engine';
 import type { Challenge, PieceType, Route, TileTrace } from '../src/shared/core/types';
 import { TrainPath, TILE } from '../src/client/game/track';
-import { PHYS, RideSim, crashPlan, flightStep, railLoads, type Body, type PathLike } from '../src/client/game/physics';
+import { PHYS, RideSim, crashPlan, flightStep, railLoads, type Body, type PathLike } from '../src/shared/core/physics';
 
 const near = (a: number, b: number, tol: number, msg = '') => assert.ok(Math.abs(a - b) <= tol, `${msg} expected ${b} ±${tol}, got ${a}`);
 
