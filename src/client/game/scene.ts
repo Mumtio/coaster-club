@@ -520,6 +520,12 @@ export class GameScene {
     return this.ride?.sim.orbHit ?? [];
   }
 
+  /** One-finger / left-button drag pans the camera only when on; pinch, wheel and right-drag always work. */
+  setDragPan(on: boolean) {
+    this.controls.mouseButtons.LEFT = on ? THREE.MOUSE.PAN : null;
+    this.controls.touches.ONE = on ? THREE.TOUCH.PAN : null;
+  }
+
   showHandles(on: boolean) {
     this.handleGroup.visible = on;
   }

@@ -7,10 +7,11 @@ import { HAZARDS, type HazardKind } from '../../shared/core/engine';
 import { glyphURL } from './hazards';
 import { portraitSVG } from './portrait';
 import { ICON } from './icons';
+import { renderBlocks, type BlockKind } from './thumbs';
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-type Brush = '.' | '~' | '=' | '^' | '#' | 't' | '!' | 'g' | 'w' | 'v' | 'eye' | 'station' | 'orb';
+type Brush = '.' | '~' | '=' | '^' | '#' | 't' | '!' | 'g' | 'w' | 'v' | 'eye' | 'station' | 'orb' | 'erase';
 
 const TERRAIN: { b: Brush; name: string; color: string }[] = [
   { b: '.', name: 'Grass', color: '#7fa65a' },
@@ -68,6 +69,15 @@ export class ParkEditor {
       }
       const rows = ch.terrain.rows.map((r, j) => (j === y ? r.slice(0, x) + '.' + r.slice(x + 1) : r));
       this.set({ station: { x, y }, terrain: { ...ch.terrain, rows } });
+      return true;
+    }
+    if (this.brush === 'erase') {
+      const orbs = (ch.orbs ?? []).filter((o) => !(Math.round(o.x) === x && Math.round(o.z) === y));
+      const vistas = ch.vistas.filter((v) => !(v.x === x && v.y === y));
+      const row = ch.terrain.rows[y]!;
+      if (orbs.length === (ch.orbs ?? []).length && vistas.length === ch.vistas.length && row[x] === '.') return false;
+      const rows = ch.terrain.rows.map((r, j) => (j === y ? r.slice(0, x) + '.' + r.slice(x + 1) : r));
+      this.set({ orbs, vistas, terrain: { ...ch.terrain, rows } });
       return true;
     }
     if (this.brush === 'orb') {
@@ -143,12 +153,17 @@ export class ParkEditor {
     const ch = this.ch;
     const chip = (b: Brush, inner: string, label: string, title: string) =>
       `<button class="ed-brush${this.brush === b ? ' on' : ''}" data-b="${b}" title="${title}" aria-pressed="${this.brush === b}">${inner}<span>${label}</span></button>`;
-    const terrain = TERRAIN.map((t) => chip(t.b, `<i style="background:${t.color}"></i>`, t.name, t.name)).join('');
+    const blocks = renderBlocks(ch.biome === 'canyon' ? 'canyon' : 'park');
+    const terrain = TERRAIN.map((t) => {
+      const src = blocks[t.b as BlockKind];
+      return chip(t.b, src ? `<img class="ed-block" src="${src}" alt="">` : `<i style="background:${t.color}"></i>`, t.name, t.name);
+    }).join('');
     const hazards = HAZARD_BRUSH.map((h) => chip(h.b, `<img src="${glyphURL(h.kind)}" alt="">`, HAZARDS[h.kind].name, HAZARDS[h.kind].rule)).join('');
     const tools =
       chip('orb', `<i class="ed-orb"></i>`, 'Orb', 'Tap to add or remove a checkpoint orb') +
       chip('eye', `<i class="ed-eye">${ICON.eye}</i>`, 'Viewpoint', 'Tap to add or remove a viewpoint') +
       chip('station', `<i class="ed-st"></i>`, 'Station', 'Tap to move the station');
+    const eraser = chip('erase', `<i class="ed-erase">${ICON.eraser}</i>`, 'Erase', 'Tap a cell to clear it back to grass');
     this.host.innerHTML = `
       <div class="ed">
         <div class="ed-row ed-head">
@@ -158,7 +173,11 @@ export class ParkEditor {
             <button class="btn primary" data-act="test">Test &amp; publish</button>
           </div>
         </div>
-        <div class="ed-row ed-brushes" role="toolbar" aria-label="Brushes">${terrain}<b class="ed-sep"></b>${hazards}<b class="ed-sep"></b>${tools}</div>
+        <div class="ed-row ed-brushes" role="toolbar" aria-label="Brushes">
+          <div class="ed-group"><span class="ed-label">Tools</span><div class="ed-tiles">${eraser}${tools}</div></div>
+          <div class="ed-group"><span class="ed-label">Ground</span><div class="ed-tiles">${terrain}</div></div>
+          <div class="ed-group"><span class="ed-label">Hazards</span><div class="ed-tiles">${hazards}</div></div>
+        </div>
         <div class="ed-row ed-settings">
           <div class="ed-set"><span>Width</span><button data-act="w-" aria-label="Narrower">−</button><b>${ch.terrain.width}</b><button data-act="w+" aria-label="Wider">+</button></div>
           <div class="ed-set"><span>Depth</span><button data-act="h-" aria-label="Shallower">−</button><b>${ch.terrain.height}</b><button data-act="h+" aria-label="Deeper">+</button></div>

@@ -82,6 +82,8 @@ export class App {
   private pts: DrawPoint[] = [];
   private undoStack: DrawPoint[][] = [];
   private redoStack: DrawPoint[][] = [];
+  /** Active tool: draw track, change dot heights, erase dots, or move the camera. */
+  private tool: 'draw' | 'lift' | 'erase' | 'move' = 'draw';
   /** Selected handle (index into pts), -1 for none. */
   private sel = -1;
   private closed = false;
@@ -173,12 +175,22 @@ export class App {
         <div class="hint" id="hint" role="status" aria-live="polite"></div>
         <div class="editor-host" id="editor" hidden></div>
         <footer class="toolbar" id="toolbar">
-          <div class="palette draw-info" id="palette" aria-live="polite"></div>
+          <div class="palette draw-info" id="palette">
+            <div class="counts" id="counts" aria-live="polite"></div>
+            <div class="mini">
+              <button class="icon-btn" id="btn-undo" aria-label="Undo" title="Undo">${ICON.undo}</button>
+              <button class="icon-btn" id="btn-redo" aria-label="Redo" title="Redo">${ICON.redo}</button>
+              <button class="icon-btn" id="btn-remove" aria-label="Clear track" title="Clear track">${ICON.trash}</button>
+              <button class="icon-btn" id="btn-view" aria-label="Reset view" title="Reset view">${ICON.target}</button>
+            </div>
+          </div>
           <div class="actions">
-            <button class="act" id="btn-undo" aria-label="Undo">${ICON.undo}<span>Undo</span></button>
-            <button class="act" id="btn-redo" aria-label="Redo">${ICON.redo}<span>Redo</span></button>
-            <button class="act" id="btn-remove" aria-label="Erase">${ICON.trash}<span>Erase</span></button>
-            <button class="act" id="btn-view" aria-label="Reset view">${ICON.target}<span>View</span></button>
+            <div class="tools" id="tools" role="radiogroup" aria-label="Tool">
+              <button class="tool" data-tool="draw" role="radio">${ICON.pencil}<span>Draw</span></button>
+              <button class="tool" data-tool="lift" role="radio">${ICON.height}<span>Height</span></button>
+              <button class="tool" data-tool="erase" role="radio">${ICON.eraser}<span>Erase</span></button>
+              <button class="tool" data-tool="move" role="radio">${ICON.hand}<span>Move</span></button>
+            </div>
             <button class="btn primary test" id="btn-test">Run ${ICON.play}</button>
           </div>
         </footer>
@@ -196,7 +208,7 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'counts', 'tools', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
       this.els[id] = q(id);
     const parks = this.root.querySelector<HTMLElement>('#btn-parks');
     if (parks) this.els['btn-parks'] = parks;
@@ -207,6 +219,7 @@ export class App {
     this.root.querySelector('.app')?.setAttribute('data-phase', p);
     this.els.ridehud!.hidden = !(p === 'ride' || p === 'replay');
     this.audio.setMusicLevel(p === 'ride' || p === 'replay' ? 0.4 : 1);
+    this.scene?.setDragPan(p !== 'build' || this.tool === 'move');
     this.layout();
   }
 
@@ -228,60 +241,78 @@ export class App {
   }
 
   // ---------- Input ----------
+  private setTool(t: 'draw' | 'lift' | 'erase' | 'move') {
+    this.tool = t;
+    this.sel = -1;
+    this.els.tools!.querySelectorAll<HTMLButtonElement>('.tool').forEach((b) => {
+      const on = b.dataset.tool === t;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    this.scene.setDragPan(this.phase !== 'build' || t === 'move');
+    this.els.stage!.dataset.tool = t;
+    this.refreshHandles();
+    this.updateHint();
+  }
+
   private bindInput() {
-    const canvas = this.scene.renderer.domElement;
-    type Gesture = { mode: 'draw' | 'lift' | 'tap'; id: number; x: number; y: number; t: number; idx: number; h0: number; moved: boolean };
+    type Gesture = { mode: 'draw' | 'lift' | 'erase' | 'tap'; id: number; x: number; y: number; t: number; idx: number; h0: number; moved: boolean; changed: boolean };
     let g: Gesture | null = null;
-    let fingers = 0;
-    // Capture phase on the stage: decide before the camera controls see the press.
+    // Pointers currently down. Cleared on window so a release anywhere is never missed.
+    const down = new Set<number>();
+    const release = (e: PointerEvent) => down.delete(e.pointerId);
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    // Capture phase on the stage: read the press before the camera controls do.
     this.els.stage!.addEventListener(
       'pointerdown',
       (e) => {
         this.audio.unlock();
-        fingers++;
-        if (fingers > 1) {
-          if (g?.mode === 'draw') this.finishStroke();
+        down.add(e.pointerId);
+        if (down.size > 1) {
+          // Second finger: pinch / turn the camera; drop the stroke in progress.
+          if (g && g.mode !== 'tap') this.finishStroke();
           g = null;
-          this.scene.controls.enabled = true;
           return;
         }
-        const base = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), idx: -1, h0: 0, moved: false };
-        if (this.phase !== 'build') {
-          g = { ...base, mode: 'tap' };
-          return;
-        }
-        const hi = this.handleAt(e.clientX, e.clientY);
-        const last = this.pts.length - 1;
-        const onEnd = !this.closed && (hi === last || (hi < 0 && this.nearEnd(e.clientX, e.clientY)));
-        if (onEnd && (this.sel !== last || last < 0)) {
-          g = { ...base, mode: 'draw', idx: hi };
+        if (e.button === 2) return;
+        const base = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), idx: -1, h0: 0, moved: false, changed: false };
+        g = { ...base, mode: 'tap' };
+        if (this.phase !== 'build' || this.tool === 'move') return;
+        if (this.tool === 'draw') {
+          if (this.closed) {
+            this.toast('The circuit is closed. Use Height to shape it, or Erase.', 'info', 2600);
+            return;
+          }
+          g = { ...base, mode: 'draw' };
           this.pushUndo();
-        } else if (hi >= 0) {
+        } else if (this.tool === 'lift') {
+          const hi = this.handleAt(e.clientX, e.clientY);
+          if (hi < 0) return;
           g = { ...base, mode: 'lift', idx: hi, h0: this.pts[hi]!.h };
           this.pushUndo();
           this.sel = hi;
           this.refreshHandles();
-        } else {
-          g = { ...base, mode: 'tap' };
-          return;
-        }
-        this.scene.controls.enabled = false;
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          /* synthetic or already-released pointer */
+          this.updateHint();
+        } else if (this.tool === 'erase') {
+          g = { ...base, mode: 'erase' };
+          this.pushUndo();
+          g.changed = this.eraseAt(e.clientX, e.clientY);
         }
       },
       { capture: true },
     );
+    const canvas = this.scene.renderer.domElement;
     canvas.addEventListener('pointermove', (e) => {
       if (!g || g.id !== e.pointerId) return;
-      if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 8) g.moved = true;
-      if (g.mode === 'draw' && g.moved) {
+      if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 6) g.moved = true;
+      if (g.mode === 'draw') {
         if (this.extendDraw(e.clientX, e.clientY)) {
           this.finishStroke();
           g = { ...g, mode: 'tap', moved: true };
         }
+      } else if (g.mode === 'erase') {
+        if (this.eraseAt(e.clientX, e.clientY)) g.changed = true;
       } else if (g.mode === 'lift' && g.moved) {
         const p = this.pts[g.idx];
         if (!p) return;
@@ -294,25 +325,29 @@ export class App {
       }
     });
     const end = (e: PointerEvent) => {
-      fingers = Math.max(0, fingers - 1);
+      down.delete(e.pointerId);
       if (!g || g.id !== e.pointerId) return;
       const tap = !g.moved && performance.now() - g.t < 600;
       if (g.mode === 'tap' && tap) this.onTap(e.clientX, e.clientY);
-      if (g.mode === 'draw') {
-        if (tap && g.idx >= 0) {
-          this.undoStack.pop();
-          this.sel = g.idx;
-          this.refreshHandles();
-          this.updateHint();
-        } else this.finishStroke();
+      if (g.mode === 'draw' || g.mode === 'lift') this.finishStroke();
+      if (g.mode === 'erase') {
+        if (!g.changed) this.undoStack.pop();
+        this.onDrawChange();
       }
-      if (g.mode === 'lift' && !g.moved) this.undoStack.pop();
       g = null;
-      if (this.phase === 'build' || this.phase === 'editor') this.scene.controls.enabled = true;
     };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    this.els.tools!.querySelectorAll<HTMLButtonElement>('.tool').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.audio.unlock();
+        this.audio.click(1.5);
+        this.setTool(b.dataset.tool as 'draw' | 'lift' | 'erase' | 'move');
+      }),
+    );
+    this.setTool('draw');
 
     const on = (id: string, fn: (e: MouseEvent) => void) => this.els[id]!.addEventListener('click', (e) => {
       this.audio.unlock();
@@ -364,7 +399,11 @@ export class App {
       } else if ((e.ctrlKey || e.metaKey) && k === 'y') {
         e.preventDefault();
         this.redo();
-      } else if (k === 'delete' || k === 'backspace') this.erase();
+      } else if (k === '1' || k === 'd') this.setTool('draw');
+      else if (k === '2' || k === 'h') this.setTool('lift');
+      else if (k === '3' || k === 'e') this.setTool('erase');
+      else if (k === '4' || k === 'm') this.setTool('move');
+      else if (k === 'delete' || k === 'backspace') this.erase();
       else if (k === 'escape') {
         this.sel = -1;
         this.refreshHandles();
@@ -381,6 +420,7 @@ export class App {
     });
   }
 
+
   private onTap(cx: number, cy: number) {
     if (this.phase === 'editor') {
       const c = this.scene.pickCell(cx, cy);
@@ -392,7 +432,7 @@ export class App {
       this.sel = -1;
       this.refreshHandles();
       this.updateHint();
-    } else if (!this.pts.length) this.toast('Drag from the glowing dot at the station to draw.', 'info');
+    }
   }
 
   // ---------- Drawing ----------
@@ -400,12 +440,22 @@ export class App {
     return this.pts[this.pts.length - 1] ?? stationExit(this.ch);
   }
 
-  private handleAt(cx: number, cy: number): number {
+  /** Remove the dot under the pointer. True if one was removed. */
+  private eraseAt(cx: number, cy: number): boolean {
+    const i = this.handleAt(cx, cy, true);
+    if (i < 0) return false;
+    this.pts.splice(i, 1);
+    this.audio.thud();
+    this.onDrawChange(false);
+    return true;
+  }
+
+  private handleAt(cx: number, cy: number, includeLast = false): number {
     const rect = this.els.stage!.getBoundingClientRect();
     let best = -1;
-    let bd = matchMedia('(pointer: coarse)').matches ? 30 : 20;
+    let bd = matchMedia('(pointer: coarse)').matches ? 40 : 26;
     this.pts.forEach((p, i) => {
-      if (this.closed && i === this.pts.length - 1) return;
+      if (this.closed && i === this.pts.length - 1 && !includeLast) return;
       const s = this.scene.drawToScreen(p);
       const dd = Math.hypot(s.x + rect.left - cx, s.y + rect.top - cy);
       if (dd < bd) {
@@ -416,11 +466,6 @@ export class App {
     return best;
   }
 
-  private nearEnd(cx: number, cy: number): boolean {
-    const rect = this.els.stage!.getBoundingClientRect();
-    const s = this.scene.drawToScreen(this.endPoint());
-    return Math.hypot(s.x + rect.left - cx, s.y + rect.top - cy) < (matchMedia('(pointer: coarse)').matches ? 44 : 32);
-  }
 
   /** Grow the stroke toward the pointer, a point every 0.8 cells. True when it closed the circuit. */
   private extendDraw(cx: number, cy: number): boolean {
@@ -560,7 +605,7 @@ export class App {
   private renderPalette() {
     const orbs = this.ch.orbs ?? [];
     const on = this.orbsOn.filter(Boolean).length;
-    this.els.palette!.innerHTML = `<span class="orb-count${on === orbs.length && orbs.length ? ' all' : ''}" title="Checkpoints passed"><i></i><b>${on}</b>/${orbs.length}</span><span class="draw-state${this.closed ? ' ok' : ''}">${this.closed ? `${ICON.check} Circuit` : `${this.pts.length}/${MAX_POINTS - 1}`}</span>`;
+    this.els.counts!.innerHTML = `<span class="orb-count${on === orbs.length && orbs.length ? ' all' : ''}" title="Checkpoints passed"><i></i><b>${on}</b>/${orbs.length}</span><span class="draw-state${this.closed ? ' ok' : ''}">${this.closed ? `${ICON.check} Circuit` : `${this.pts.length}/${MAX_POINTS - 1}`}</span>`;
   }
 
   private renderRiders(results?: RiderResult[], final = false) {
@@ -603,8 +648,10 @@ export class App {
     const missing = (this.ch.orbs ?? []).length - this.orbsOn.filter(Boolean).length;
     let msg: string;
     let cls = '';
-    if (!this.pts.length) msg = `Drag from the <b>glowing dot</b> to draw.`;
-    else if (this.sel >= 0) msg = `Drag the dot <b>up or down</b> to change its height.`;
+    if (this.tool === 'move') msg = `Drag to <b>move the camera</b>. Pinch or scroll to zoom.`;
+    else if (this.tool === 'erase') msg = `Tap or swipe over dots to <b>erase</b> them.`;
+    else if (this.tool === 'lift') msg = this.pts.length ? `Drag a dot <b>up or down</b> to change its height.` : `Draw a track first.`;
+    else if (!this.pts.length) msg = `<b>Drag</b> to draw. The track starts at the station.`;
     else if (!this.closed) msg = missing ? `Pass every <b>orb</b>, then come back into the station.` : `Bring the track back into the <b>station</b>.`;
     else if (missing) {
       msg = `${missing} orb${missing === 1 ? '' : 's'} missed. Tap a dot and raise or lower it.`;
@@ -1283,7 +1330,6 @@ export class App {
   private showHelp() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     const prev = this.phase;
-    const ch = this.ch;
     const RULE: Partial<Record<HazardKind, string>> = { rockfall: 'Pass fast: 47+ km/h', gust: 'Keep the track on the ground', worn: 'Pass slowly: under 38 km/h', chasm: 'Raise the track over it' };
     const drawSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><rect x="44" y="58" width="32" height="14" rx="3" fill="#1d3a33"/><path d="M76 65 C 100 65 110 40 92 26 S 40 10 24 30 S 30 64 44 65" fill="none" stroke="#c4562f" stroke-width="5" stroke-linecap="round"/><circle cx="76" cy="65" r="5" fill="#9fd3ff"/></svg>`;
     const liftSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><path d="M10 62 C 40 62 46 20 64 20 S 90 60 110 60" fill="none" stroke="#c4562f" stroke-width="5" stroke-linecap="round"/><circle cx="64" cy="20" r="7" fill="#fff" stroke="#1d3a33" stroke-width="2"/><path d="M64 4 l-5 6 h10z M64 36 l-5 -6 h10z" fill="#1d3a33"/></svg>`;
@@ -1304,11 +1350,6 @@ export class App {
           <div class="hp-hz"><div><b>Low over rocks, trees, hills</b><span>It crashes</span></div></div>
           ${(Object.keys(HAZARDS) as HazardKind[]).map((k) => `<div class="hp-hz"><img src="${glyphURL(k)}" alt="" width="36" height="36"><div><b>${HAZARDS[k].name}</b><span>${RULE[k] ?? HAZARDS[k].short}</span></div></div>`).join('')}
         </div>
-        <div class="hp-score">
-          <div class="hp-faces">${ch.riders.map((r) => portraitSVG(r.look, 'happy', 40)).join('')}</div>
-          <p><b>Rank:</b> rider happiness first (60% average + 40% least happy), then the <b>cheapest</b> track.</p>
-        </div>
-        <div class="hp-keys"><span><kbd>Drag</kbd> ground: move</span><span><kbd>Right-drag</kbd> turn</span><span><kbd>Pinch</kbd>/<kbd>Wheel</kbd> zoom</span><span><kbd>↑</kbd><kbd>↓</kbd> raise dot</span><span><kbd>Del</kbd> erase</span><span><kbd>Ctrl Z</kbd> undo</span></div>
         <div class="result-btns"><button class="btn primary" id="help-close" data-x>Got it</button></div>
       </div>`, 'results-ov');
     ov.querySelector('#help-close')?.addEventListener('click', () => {

@@ -14,7 +14,7 @@ import type {
   SubmitRequest,
   SubmitResponse,
 } from '../../shared/api';
-import { CHALLENGES, challengeById, challengeForDay, challengeLabel, dayNumberFor, publicChallenge, utcDateString } from '../../shared/core/challenges';
+import { DRAW_CHALLENGES as CHALLENGES, challengeById, challengeForDay, challengeLabel, dayNumberFor, publicChallenge, utcDateString } from '../../shared/core/challenges';
 import { decodeDraw, encodeDraw } from '../../shared/core/draw';
 import { simulateDraw } from '../../shared/core/drawSim';
 import { RULES_VERSION } from '../../shared/core/types';

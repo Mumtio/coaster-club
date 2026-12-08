@@ -5,6 +5,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { BuildPiece, Challenge, Dir, PieceType } from '../../shared/core/types';
 import { buildTileMesh, cellCenter, TILE } from './track';
 import { Train } from './train';
+import { woodTexture, stoneTexture } from './textures';
+import { trunk, leafyCrown, cactus } from './nature';
 
 export type Thumbs = Partial<Record<PieceType | 'car', string>>;
 
@@ -87,4 +89,100 @@ export function renderThumbs(ch: Challenge, types: readonly BuildPiece[], w = 16
   renderer.forceContextLoss();
   cache = { id: ch.id, thumbs };
   return thumbs;
+}
+
+export type BlockKind = '.' | '~' | '=' | '^' | '#' | 't';
+let blockCache: { biome: string; thumbs: Partial<Record<BlockKind, string>> } | null = null;
+
+/** Little 3D blocks of each terrain kind, made from the game's own textures and models. */
+export function renderBlocks(biome: 'park' | 'canyon' = 'park', size = 96): Partial<Record<BlockKind, string>> {
+  if (blockCache && blockCache.biome === biome) return blockCache.thumbs;
+  const out: Partial<Record<BlockKind, string>> = {};
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  } catch {
+    return out;
+  }
+  renderer.setPixelRatio(1);
+  renderer.setSize(size, size, false);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xfff6e6, 0x6b7a4a, 1.6));
+  const sun = new THREE.DirectionalLight(0xfff1dc, 2.2);
+  sun.position.set(3, 6, 4);
+  scene.add(sun);
+  const cam = new THREE.OrthographicCamera(-1.25, 1.25, 1.25, -1.25, 0.1, 50);
+  cam.position.set(4, 4.2, 4);
+  cam.lookAt(0, 0.15, 0);
+
+  const canyon = biome === 'canyon';
+  const top = new THREE.MeshStandardMaterial({ color: canyon ? 0xd9a96e : 0x8db35e, roughness: 0.95 });
+  const side = new THREE.MeshStandardMaterial({ color: canyon ? 0xb5774a : 0x8a6a48, roughness: 1 });
+  const W = 1.5;
+  const block = (topMat: THREE.Material = top) => {
+    const g = new THREE.Group();
+    const b = new THREE.Mesh(new THREE.BoxGeometry(W, 0.42, W), [side, side, topMat, side, side, side]);
+    b.position.y = -0.21;
+    g.add(b);
+    return g;
+  };
+  const water = new THREE.MeshStandardMaterial({ color: 0x3f93a6, roughness: 0.25, metalness: 0.1 });
+  const shoot = (g: THREE.Object3D) => {
+    scene.add(g);
+    renderer.render(scene, cam);
+    scene.remove(g);
+    return renderer.domElement.toDataURL('image/png');
+  };
+
+  out['.'] = shoot(block());
+  out['~'] = shoot(block(water));
+  {
+    const g = block(water);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(W * 0.62, 0.1, W * 1.02), new THREE.MeshStandardMaterial({ map: woodTexture(), roughness: 0.85 }));
+    deck.position.y = 0.06;
+    g.add(deck);
+    out['='] = shoot(g);
+  }
+  {
+    const g = block();
+    const mound = new THREE.Mesh(new THREE.SphereGeometry(0.62, 20, 12, 0, Math.PI * 2, 0, Math.PI / 2), top);
+    mound.scale.set(1.05, 0.75, 1.05);
+    g.add(mound);
+    out['^'] = shoot(g);
+  }
+  {
+    const g = block();
+    const rock = new THREE.MeshStandardMaterial({ map: stoneTexture(), color: canyon ? 0xc9825a : 0xbdb6a8, roughness: 0.95, flatShading: true });
+    const spots: [number, number, number][] = [[-0.25, -0.15, 0.36], [0.28, 0.12, 0.3], [-0.05, 0.35, 0.24], [0.3, -0.35, 0.2]];
+    spots.forEach(([x, z, s], i) => {
+      const m = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rock);
+      m.position.set(x, s * 0.45, z);
+      m.rotation.set(i, i * 2, i * 0.5);
+      m.scale.y = 0.75;
+      g.add(m);
+    });
+    out['#'] = shoot(g);
+  }
+  {
+    const g = block();
+    if (canyon) {
+      const c = new THREE.Mesh(cactus(7), new THREE.MeshStandardMaterial({ color: 0x5f8f4e, roughness: 0.8 }));
+      c.scale.setScalar(0.9);
+      g.add(c);
+    } else {
+      const t = new THREE.Mesh(trunk(), new THREE.MeshStandardMaterial({ color: 0x5a4030, roughness: 0.95 }));
+      t.scale.set(0.6, 0.7, 0.6);
+      const crown = new THREE.Mesh(leafyCrown(3, 2), new THREE.MeshStandardMaterial({ vertexColors: true, color: 0x7fae4f, roughness: 0.9 }));
+      crown.position.y = 0.62;
+      crown.scale.setScalar(0.62);
+      g.add(t, crown);
+    }
+    out.t = shoot(g);
+  }
+  renderer.dispose();
+  renderer.forceContextLoss();
+  blockCache = { biome, thumbs: out };
+  return out;
 }
