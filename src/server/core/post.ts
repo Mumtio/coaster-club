@@ -37,7 +37,7 @@ export async function createDailyPost(nowMs = Date.now(), force = false) {
     entry: 'default',
     postData: { challengeId: ch.id, date },
     textFallback: {
-      text: `Today's Coaster Club puzzle: ${challengeLabel(ch)}. Build one coaster that makes ${ch.riders
+      text: `Today's Coaster Club puzzle: ${challengeLabel(ch)}. Draw one coaster through every orb that makes ${ch.riders
         .map((r) => r.name)
         .join(', ')} happy. Open on new Reddit or the app to play.`,
     },
@@ -70,7 +70,7 @@ export async function ensureParkPost(ch: Challenge, nowMs = Date.now()): Promise
     entry: 'default',
     postData: { challengeId: ch.id, date: utcDateString(nowMs) },
     textFallback: {
-      text: `Coaster Club park: ${challengeLabel(ch)}. Build one coaster that makes ${ch.riders
+      text: `Coaster Club park: ${challengeLabel(ch)}. Draw one coaster through every orb that makes ${ch.riders
         .map((r) => r.name)
         .join(', ')} happy. Open on new Reddit or the app to play.`,
     },
