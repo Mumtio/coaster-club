@@ -15,6 +15,34 @@ test('draw codes round-trip and reject junk', () => {
   assert.equal(decodeDraw('A'.repeat(3 * 500)), null);
 });
 
+test('hand-set tilt round-trips and only appears when used', () => {
+  const pts = witness().map((p, i) => (i === 3 ? { ...p, b: -45 } : i === 5 ? { ...p, b: 90 } : p));
+  const code = encodeDraw(pts);
+  assert.ok(code.startsWith('~'));
+  assert.deepEqual(decodeDraw(code), pts);
+  assert.ok(!encodeDraw(witness()).startsWith('~'));
+  assert.equal(decodeDraw('~AAA'), null);
+  assert.equal(decodeDraw('~AAA!'), null);
+  assert.equal(clampPoint(ch, { x: 1, z: 1, h: 0, b: 200 }).b, 90);
+  assert.equal(clampPoint(ch, { x: 1, z: 1, h: 0, b: 22 }).b, 15);
+});
+
+test('tilt changes the banking and the ride, and stays deterministic', () => {
+  const pts = witness();
+  const auto = buildDrawPath(ch, pts);
+  const flat = pts.map((p) => ({ ...p, b: 0 }));
+  const flatPath = buildDrawPath(ch, flat);
+  // Flat on every dot: far fewer banked samples than the automatic track.
+  const banked = (path: typeof auto) => path.ups.filter((u) => u.y < 0.99).length;
+  assert.ok(banked(auto) > 10);
+  assert.ok(banked(flatPath) < banked(auto) / 2, `${banked(flatPath)} vs ${banked(auto)}`);
+  // Hard over the wrong way on every point: the riders are thrown out.
+  const wild = pts.map((p) => ({ ...p, b: 90 }));
+  const wild2 = pts.map((p) => ({ ...p, b: -90 }));
+  assert.ok(!simulateDraw(ch, wild).ok || !simulateDraw(ch, wild2).ok);
+  assert.deepEqual(simulateDraw(ch, flat), simulateDraw(ch, flat));
+});
+
 test('points outside the park are clamped in', () => {
   const p = clampPoint(ch, { x: -9, z: 99, h: 12 });
   assert.ok(p.x >= -0.5 && p.z <= ch.terrain.height - 0.5 && p.h <= 4);

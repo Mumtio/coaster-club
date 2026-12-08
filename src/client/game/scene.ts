@@ -456,18 +456,47 @@ export class GameScene {
     });
   }
 
-  /** Drag handles on the drawn points; the selected one is larger, with a height stalk. */
-  setHandles(pts: DrawPoint[], selected: number) {
+  private looseGroup = new THREE.Group();
+
+  /** Pieces cut off by the eraser: faded steel, waiting to be joined again. */
+  setLoose(paths: DrawPath[]) {
+    if (!this.looseGroup.parent) this.scene.add(this.looseGroup);
+    while (this.looseGroup.children.length) {
+      const c = this.looseGroup.children.pop()!;
+      c.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+    }
+    for (const p of paths) this.looseGroup.add(buildDrawMesh(this.ch, p, ghostMaterial(0xd9c6a8)));
+  }
+
+  /**
+   * Drag handles on the drawn points; the selected one is larger, with a height stalk.
+   * Dots with a hand-set tilt are amber. Loose pieces show small faded dots, with a green
+   * dot where drawing can join them again.
+   */
+  setHandles(pts: DrawPoint[], selected: number, loose: DrawPoint[][] = []) {
     while (this.handleGroup.children.length) {
       const c = this.handleGroup.children.pop()!;
       c.traverse((o) => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
     }
+    for (const pc of loose) {
+      pc.forEach((p, i) => {
+        const w = toWorld(this.ch, p);
+        const join = i === 0;
+        const m = new THREE.Mesh(new THREE.SphereGeometry(join ? 0.17 : 0.08, 14, 10), new THREE.MeshBasicMaterial({ color: join ? 0x6fdc96 : 0xe8dcc8, depthTest: false, transparent: true, opacity: join ? 0.95 : 0.7 }));
+        m.renderOrder = 5;
+        m.position.set(w.x, w.y + 0.12, w.z);
+        this.handleGroup.add(m);
+      });
+    }
     pts.forEach((p, i) => {
       const w = toWorld(this.ch, p);
       const sel = i === selected;
-      const m = new THREE.Mesh(new THREE.SphereGeometry(sel ? 0.2 : 0.12, 14, 10), new THREE.MeshBasicMaterial({ color: sel ? 0xffffff : 0x9fd3ff, depthTest: false, transparent: true, opacity: sel ? 1 : 0.85 }));
+      const color = sel ? 0xffffff : p.b !== undefined ? 0xffc35c : 0x9fd3ff;
+      const m = new THREE.Mesh(new THREE.SphereGeometry(sel ? 0.2 : 0.12, 14, 10), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: sel ? 1 : 0.85 }));
       m.renderOrder = 5;
       m.position.set(w.x, w.y + 0.12, w.z);
       this.handleGroup.add(m);

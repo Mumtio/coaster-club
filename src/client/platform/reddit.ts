@@ -1,5 +1,5 @@
 // Reddit host: Devvit Web. Identity, ranking and persistence live on the server.
-import { canRunAsUser, navigateTo, showToast, context } from '@devvit/web/client';
+import { canRunAsUser, navigateTo, showShareSheet, getShareData, context } from '@devvit/web/client';
 import type {
   InitResponse,
   LeaderboardResponse,
@@ -35,6 +35,19 @@ export async function openPost(body: { challengeId?: string; today?: boolean }):
 
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
 
+/** GET that gives up after `ms`, so a stalled request never leaves a spinner up forever. */
+async function getT(url: string, ms = 9000): Promise<Response> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try {
+    return await fetch(url, { cache: 'no-store', signal: ctl.signal });
+  } catch (e) {
+    throw new Error(ctl.signal.aborted ? 'The server is slow right now. Try again.' : e instanceof Error ? e.message : 'Network error', { cause: e });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 export function createRedditPlatform(): Platform {
   return {
     kind: 'reddit',
@@ -51,7 +64,7 @@ export function createRedditPlatform(): Platform {
       return json<SubmitResponse>(res);
     },
     async leaderboard() {
-      return json<LeaderboardResponse>(await fetch('/api/leaderboard'));
+      return json<LeaderboardResponse>(await getT('/api/leaderboard'));
     },
     saveDraft(challengeId, route) {
       clearTimeout(draftTimer);
@@ -83,15 +96,26 @@ export function createRedditPlatform(): Platform {
         body: JSON.stringify({ challengeId, asUser }),
       });
       const out = await json<ShareResponse>(res);
-      showToast(out.message);
+      if (!out.ok) throw new Error(out.message);
       return out.message;
     },
     async parks() {
-      return json<ParksResponse>(await fetch('/api/parks'));
+      return json<ParksResponse>(await getT('/api/parks'));
     },
     async openPark(challengeId) {
       const out = await openPost({ challengeId });
       navigateTo(out);
+    },
+    async challenge(title, text, data) {
+      await showShareSheet({ title, text, data: data || undefined });
+      return '';
+    },
+    shareData() {
+      try {
+        return getShareData();
+      } catch {
+        return undefined;
+      }
     },
     openCommunity() {
       if (context.subredditName) navigateTo(`https://www.reddit.com/r/${context.subredditName}`);

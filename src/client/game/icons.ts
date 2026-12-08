@@ -53,6 +53,7 @@ export const ICON = {
   chevron: i('<path d="M6 9l6 6 6-6"/>'),
   pencil: i('<path d="M4 20l1-5L16 4l4 4L9 19z"/><path d="M14 6l4 4"/>'),
   height: i('<path d="M12 3v18"/><path d="M8 7l4-4 4 4"/><path d="M8 17l4 4 4-4"/>'),
+  tilt: i('<path d="M4 16 20 9"/><path d="M5 19 21 12"/><path d="M7 14.7v3.6"/><path d="M12 12.5v3.6"/><path d="M17 10.3v3.6"/><path d="M15 4.5a5 5 0 0 1 4 2.5"/><path d="M19 4v3h-3"/>'),
   eraser: i('<path d="M7 20h13"/><path d="M4 15 14 5l6 6-9 9H8z"/><path d="M9 10l6 6"/>'),
   hand: i('<path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M11 10V4.5a1.5 1.5 0 0 1 3 0V11"/><path d="M14 10.5V6a1.5 1.5 0 0 1 3 0v6"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V14a7 7 0 0 1-7 7h-1a7 7 0 0 1-5.6-2.8L3.8 15a1.5 1.5 0 0 1 2.4-1.8L8 15"/>'),
 };

@@ -1,10 +1,10 @@
 // Game controller: state machine (intro → build → ride → results) and all UI.
 import * as THREE from 'three';
-import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
+import type { InitResponse, LeaderEntry, LeaderboardResponse, OfficialResult } from '../../shared/api';
 import { DRAW_CHALLENGES as CHALLENGES, challengeLabel } from '../../shared/core/challenges';
 import { HAZARDS, type HazardKind } from '../../shared/core/engine';
 import type { Challenge, Rider, RiderResult, WishResult } from '../../shared/core/types';
-import { decodeDraw, encodeDraw, isClosed, clampPoint, stationExit, stationEntry, buildDrawPath, drawCost, orbWorld, CLOSE_R, MAX_POINTS, MAX_H, ORB_R, type DrawPoint, type DrawPath } from '../../shared/core/draw';
+import { decodeDraw, encodeDraw, isClosed, clampPoint, clampTilt, stationExit, stationEntry, buildDrawPath, pieceTrack, toWorld, drawCost, orbWorld, CLOSE_R, MAX_POINTS, MAX_H, ORB_R, TILT_STEP, type DrawPoint, type DrawPath } from '../../shared/core/draw';
 import { simulateDraw, rideSetup, drawWish, type DrawResult } from '../../shared/core/drawSim';
 import type { Platform } from '../platform/types';
 import { Audio } from './audio';
@@ -16,9 +16,13 @@ import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
 import { moodFor, type Mood } from './reactions';
 import { GameScene, detectQuality } from './scene';
 import { LS_INTENT } from '../intent';
+import { encodeDare, parseDare, type Dare } from '../dare';
 import type { RideEvent } from '../../shared/core/physics';
 
 type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay' | 'editor';
+type Tool = 'draw' | 'lift' | 'tilt' | 'erase' | 'move';
+/** Undo snapshot: the track from the station, plus pieces the eraser cut off. */
+type Snap = { pts: DrawPoint[]; loose: DrawPoint[][] };
 
 const LS_SEEN = 'coasterclub:v1:seen';
 const LS_RIDERS = 'coasterclub:v1:riders-open';
@@ -56,13 +60,6 @@ function fmtDate(iso: string) {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 }
 
-function countdown(ms: number) {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  const hh = Math.floor(s / 3600);
-  const mm = Math.floor((s % 3600) / 60);
-  return hh > 0 ? `${hh}h ${mm}m` : `${mm}m`;
-}
-
 export class App {
   private root: HTMLElement;
   private ch!: Challenge;
@@ -80,14 +77,18 @@ export class App {
   private phase: Phase = 'intro';
   /** The drawn track: control points after the station exit. */
   private pts: DrawPoint[] = [];
-  private undoStack: DrawPoint[][] = [];
-  private redoStack: DrawPoint[][] = [];
-  /** Active tool: draw track, change dot heights, erase dots, or move the camera. */
-  private tool: 'draw' | 'lift' | 'erase' | 'move' = 'draw';
+  /** Pieces cut off by the eraser, in track order. Drawing into a piece's first dot joins it again. */
+  private loose: DrawPoint[][] = [];
+  private undoStack: Snap[] = [];
+  private redoStack: Snap[] = [];
+  /** Active tool: draw track, change dot heights, tilt the track, erase, or move the camera. */
+  private tool: Tool = 'draw';
   /** Selected handle (index into pts), -1 for none. */
   private sel = -1;
   private closed = false;
   private path: DrawPath | null = null;
+  /** The part of the track on screen (all of it once closed). */
+  private shown: DrawPath | null = null;
   /** Orbs the drawn track passes through (live, before any ride). */
   private orbsOn: boolean[] = [];
   private highlight: { x: number; y: number; good: boolean }[] = [];
@@ -95,6 +96,10 @@ export class App {
   private lastRes: DrawResult | null = null;
   private bubbles: { el: HTMLElement; car: number; until: number }[] = [];
   private replayOf: string | null = null;
+  /** Last known leaderboard: shown at once, refreshed in the background. */
+  private board: LeaderboardResponse | null = null;
+  /** A friend's dare from the shared link this post was opened with. */
+  private dare: Dare | null = null;
   private els: Record<string, HTMLElement> = {};
 
   constructor(private platform: Platform, mount: HTMLElement) {
@@ -113,6 +118,9 @@ export class App {
     this.ch = this.init.challenge;
     this.dayCh = this.ch;
     this.official = this.init.official;
+    this.board = { type: 'leaderboard', entries: this.init.leaderboard, me: null, players: this.init.players };
+    const dare = parseDare(this.platform.shareData?.(), this.ch.id);
+    this.dare = dare && dare.by !== this.init.username ? dare : null;
     this.buildDOM();
     this.scene = new GameScene(this.els.stage!, this.ch, detectQuality());
     this.scene.onFrame = () => {
@@ -121,6 +129,7 @@ export class App {
     };
     const initial = this.official?.route ?? this.init.draft;
     this.pts = (initial ? decodeDraw(initial) : null) ?? [];
+    this.loose = [];
     this.scene.setOrbs(this.ch.orbs ?? []);
     this.onDrawChange(false);
     this.bindInput();
@@ -188,6 +197,7 @@ export class App {
             <div class="tools" id="tools" role="radiogroup" aria-label="Tool">
               <button class="tool" data-tool="draw" role="radio">${ICON.pencil}<span>Draw</span></button>
               <button class="tool" data-tool="lift" role="radio">${ICON.height}<span>Height</span></button>
+              <button class="tool" data-tool="tilt" role="radio">${ICON.tilt}<span>Tilt</span></button>
               <button class="tool" data-tool="erase" role="radio">${ICON.eraser}<span>Erase</span></button>
               <button class="tool" data-tool="move" role="radio">${ICON.hand}<span>Move</span></button>
             </div>
@@ -241,7 +251,7 @@ export class App {
   }
 
   // ---------- Input ----------
-  private setTool(t: 'draw' | 'lift' | 'erase' | 'move') {
+  private setTool(t: Tool) {
     this.tool = t;
     this.sel = -1;
     this.els.tools!.querySelectorAll<HTMLButtonElement>('.tool').forEach((b) => {
@@ -256,7 +266,7 @@ export class App {
   }
 
   private bindInput() {
-    type Gesture = { mode: 'draw' | 'lift' | 'erase' | 'tap'; id: number; x: number; y: number; t: number; idx: number; h0: number; moved: boolean; changed: boolean };
+    type Gesture = { mode: 'draw' | 'lift' | 'tilt' | 'erase' | 'tap'; id: number; x: number; y: number; t: number; idx: number; h0: number; moved: boolean; changed: boolean; was: boolean; rx: number; ry: number };
     let g: Gesture | null = null;
     // Pointers currently down. Cleared on window so a release anywhere is never missed.
     const down = new Set<number>();
@@ -276,12 +286,12 @@ export class App {
           return;
         }
         if (e.button === 2) return;
-        const base = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), idx: -1, h0: 0, moved: false, changed: false };
+        const base = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), idx: -1, h0: 0, moved: false, changed: false, was: false, rx: 1, ry: 0 };
         g = { ...base, mode: 'tap' };
         if (this.phase !== 'build' || this.tool === 'move') return;
         if (this.tool === 'draw') {
           if (this.closed) {
-            this.toast('The circuit is closed. Use Height to shape it, or Erase.', 'info', 2600);
+            this.toast('The circuit is closed. Shape it with Height or Tilt, or Erase a block to redraw it.', 'info', 3000);
             return;
           }
           g = { ...base, mode: 'draw' };
@@ -290,6 +300,20 @@ export class App {
           const hi = this.handleAt(e.clientX, e.clientY);
           if (hi < 0) return;
           g = { ...base, mode: 'lift', idx: hi, h0: this.pts[hi]!.h };
+          this.pushUndo();
+          this.sel = hi;
+          this.refreshHandles();
+          this.updateHint();
+        } else if (this.tool === 'tilt') {
+          const hi = this.handleAt(e.clientX, e.clientY);
+          if (hi < 0) return;
+          // Drag toward the side of the track that should go down: right of travel tilts right.
+          const a = this.scene.drawToScreen(this.pts[hi - 1] ?? stationExit(this.ch));
+          const b = this.scene.drawToScreen(this.pts[hi + 1] ?? stationEntry(this.ch));
+          const tx = b.x - a.x;
+          const ty = b.y - a.y;
+          const tl = Math.hypot(tx, ty) || 1;
+          g = { ...base, mode: 'tilt', idx: hi, h0: this.pts[hi]!.b ?? clampTilt(this.tiltNow(hi)), was: this.sel === hi, rx: -ty / tl, ry: tx / tl };
           this.pushUndo();
           this.sel = hi;
           this.refreshHandles();
@@ -313,6 +337,16 @@ export class App {
         }
       } else if (g.mode === 'erase') {
         if (this.eraseAt(e.clientX, e.clientY)) g.changed = true;
+      } else if (g.mode === 'tilt' && g.moved) {
+        const p = this.pts[g.idx];
+        if (!p) return;
+        const along = (e.clientX - g.x) * g.rx + (e.clientY - g.y) * g.ry;
+        const b = clampTilt(g.h0 + Math.round(along / 26) * TILT_STEP);
+        if (b !== p.b) {
+          this.pts[g.idx] = { ...p, b };
+          this.audio.click(1 + Math.abs(b) / 120);
+          this.onDrawChange();
+        }
       } else if (g.mode === 'lift' && g.moved) {
         const p = this.pts[g.idx];
         if (!p) return;
@@ -329,7 +363,17 @@ export class App {
       if (!g || g.id !== e.pointerId) return;
       const tap = !g.moved && performance.now() - g.t < 600;
       if (g.mode === 'tap' && tap) this.onTap(e.clientX, e.clientY);
-      if (g.mode === 'draw' || g.mode === 'lift') this.finishStroke();
+      if (g.mode === 'tilt' && !g.moved && g.was) {
+        // Tap a selected dot again: back to the automatic tilt.
+        const p = this.pts[g.idx];
+        if (p && p.b !== undefined) {
+          const rest = { ...p };
+          delete rest.b;
+          this.pts[g.idx] = rest;
+          this.audio.click(0.9);
+        }
+      }
+      if (g.mode === 'draw' || g.mode === 'lift' || g.mode === 'tilt') this.finishStroke();
       if (g.mode === 'erase') {
         if (!g.changed) this.undoStack.pop();
         this.onDrawChange();
@@ -344,7 +388,7 @@ export class App {
       b.addEventListener('click', () => {
         this.audio.unlock();
         this.audio.click(1.5);
-        this.setTool(b.dataset.tool as 'draw' | 'lift' | 'erase' | 'move');
+        this.setTool(b.dataset.tool as Tool);
       }),
     );
     this.setTool('draw');
@@ -401,8 +445,9 @@ export class App {
         this.redo();
       } else if (k === '1' || k === 'd') this.setTool('draw');
       else if (k === '2' || k === 'h') this.setTool('lift');
-      else if (k === '3' || k === 'e') this.setTool('erase');
-      else if (k === '4' || k === 'm') this.setTool('move');
+      else if (k === '3' || k === 't') this.setTool('tilt');
+      else if (k === '4' || k === 'e') this.setTool('erase');
+      else if (k === '5' || k === 'm') this.setTool('move');
       else if (k === 'delete' || k === 'backspace') this.erase();
       else if (k === 'escape') {
         this.sel = -1;
@@ -415,6 +460,14 @@ export class App {
         if (h === p.h) return;
         this.pushUndo();
         this.pts[this.sel] = { ...p, h };
+        this.onDrawChange();
+      } else if ((k === 'arrowleft' || k === 'arrowright') && this.sel >= 0 && this.tool === 'tilt') {
+        e.preventDefault();
+        const p = this.pts[this.sel]!;
+        const b = clampTilt((p.b ?? this.tiltNow(this.sel)) + (k === 'arrowright' ? TILT_STEP : -TILT_STEP));
+        if (b === p.b) return;
+        this.pushUndo();
+        this.pts[this.sel] = { ...p, b };
         this.onDrawChange();
       }
     });
@@ -440,14 +493,101 @@ export class App {
     return this.pts[this.pts.length - 1] ?? stationExit(this.ch);
   }
 
-  /** Remove the dot under the pointer. True if one was removed. */
+  /** The park block under the pointer that holds track (a dot or the steel itself). */
+  private blockUnder(cx: number, cy: number): { x: number; z: number; near: DrawPoint } | null {
+    const rect = this.els.stage!.getBoundingClientRect();
+    let bd = matchMedia('(pointer: coarse)').matches ? 34 : 22;
+    let best: { x: number; z: number; near: DrawPoint } | null = null;
+    const consider = (p: DrawPoint) => {
+      const s = this.scene.drawToScreen(p);
+      const d = Math.hypot(s.x + rect.left - cx, s.y + rect.top - cy);
+      if (d < bd) {
+        bd = d;
+        best = { x: Math.round(p.x), z: Math.round(p.z), near: p };
+      }
+    };
+    for (const pc of [this.pts, ...this.loose]) pc.forEach(consider);
+    const cells = this.shown?.cells ?? [];
+    for (let i = 10; i < cells.length; i += 2) consider(cells[i]!);
+    return best;
+  }
+
+  /**
+   * Erase the track in one park block: every dot in it goes, and the track splits there.
+   * The part after the gap stays as a loose piece; draw into its green dot to join it again.
+   */
   private eraseAt(cx: number, cy: number): boolean {
-    const i = this.handleAt(cx, cy, true);
-    if (i < 0) return false;
-    this.pts.splice(i, 1);
+    const hit = this.blockUnder(cx, cy);
+    if (!hit) return false;
+    const pieces = [this.pts, ...this.loose];
+    let inBlock = (p: DrawPoint) => Math.round(p.x) === hit.x && Math.round(p.z) === hit.z;
+    if (!pieces.some((pc) => pc.some(inBlock))) {
+      // Steel crossing a block corner with no dot inside: take the nearest dot instead.
+      let near: DrawPoint | null = null;
+      let nd = 0.95;
+      for (const pc of pieces)
+        for (const p of pc) {
+          const d = Math.hypot(p.x - hit.near.x, p.z - hit.near.z);
+          if (d < nd) {
+            nd = d;
+            near = p;
+          }
+        }
+      if (!near) return false;
+      const only = near;
+      inBlock = (p) => p === only;
+    }
+    const out: DrawPoint[][] = [];
+    pieces.forEach((pc, k) => {
+      let run: DrawPoint[] = [];
+      const runs: DrawPoint[][] = [];
+      for (const p of pc) {
+        if (inBlock(p)) {
+          runs.push(run);
+          run = [];
+        } else run.push(p);
+      }
+      runs.push(run);
+      runs.forEach((r, j) => {
+        if ((k === 0 && j === 0) || r.length) out.push(r);
+      });
+    });
+    const e = stationEntry(this.ch);
+    this.pts = out[0] ?? [];
+    // A piece that is only the station entry adds nothing: drawing home closes the circuit anyway.
+    this.loose = out.slice(1).filter((r) => !(r.length === 1 && Math.hypot(r[0]!.x - e.x, r[0]!.z - e.z) < 0.01));
+    this.sel = -1;
     this.audio.thud();
     this.onDrawChange(false);
     return true;
+  }
+
+  /** The tilt the track has at a dot right now, in degrees (+ leans right). */
+  private tiltNow(i: number): number {
+    const p = this.pts[i];
+    const path = this.path;
+    if (!p || !path) return 0;
+    const w = toWorld(this.ch, p);
+    let bi = 0;
+    let bd = Infinity;
+    path.pts.forEach((q, j) => {
+      const d = Math.hypot(q.x - w.x, q.y - w.y, q.z - w.z);
+      if (d < bd) {
+        bd = d;
+        bi = j;
+      }
+    });
+    const a = path.pts[Math.max(0, bi - 1)]!;
+    const c = path.pts[Math.min(path.pts.length - 1, bi + 1)]!;
+    const tx = c.x - a.x;
+    const tz = c.z - a.z;
+    const tl = Math.hypot(tx, tz) || 1;
+    const u = path.ups[bi]!;
+    return Math.round((Math.atan2((u.x * -tz + u.z * tx) / tl, u.y) * 180) / Math.PI);
+  }
+
+  private tiltLabel(b: number) {
+    return b === 0 ? 'flat' : `${Math.abs(b)}° ${b > 0 ? 'right' : 'left'}`;
   }
 
   private handleAt(cx: number, cy: number, includeLast = false): number {
@@ -473,7 +613,35 @@ export class App {
     const p = this.scene.pickDraw(cx, cy, last.h);
     if (!p) return false;
     const e = stationEntry(this.ch);
-    if (this.pts.length >= 4 && Math.hypot(p.x - e.x, p.z - e.z) < CLOSE_R + 0.25) {
+    // Targets at another height: also accept the pointer landing on them on screen.
+    const rect = this.els.stage!.getBoundingClientRect();
+    const reach = matchMedia('(pointer: coarse)').matches ? 34 : 24;
+    const near = (t: DrawPoint) => {
+      const s = this.scene.drawToScreen(t);
+      return Math.hypot(p.x - t.x, p.z - t.z) < CLOSE_R + 0.25 || Math.hypot(s.x + rect.left - cx, s.y + rect.top - cy) < reach;
+    };
+    // Reconnect: reaching a loose piece's first dot joins it (pieces before it are left out).
+    const k = this.loose.findIndex((pc) => pc[0] && near(pc[0]));
+    if (k >= 0) {
+      const piece = this.loose[k]!;
+      const to = piece[0]!;
+      const gap = Math.hypot(to.x - last.x, to.z - last.z);
+      const fill: DrawPoint[] = [];
+      for (let j = 1; j < Math.floor(gap / 0.8); j++) {
+        const t = (0.8 * j) / gap;
+        fill.push(clampPoint(this.ch, { x: last.x + (to.x - last.x) * t, z: last.z + (to.z - last.z) * t, h: last.h + (to.h - last.h) * t }));
+      }
+      if (this.pts.length + fill.length + piece.length > MAX_POINTS) {
+        this.toast('Too many dots to join that piece. Erase some of it first.', 'bad');
+        return false;
+      }
+      this.pts.push(...fill, ...piece);
+      this.loose = this.loose.slice(k + 1);
+      this.audio.chime();
+      this.onDrawChange();
+      return true;
+    }
+    if (this.pts.length >= 4 && near(e)) {
       this.pts.push({ ...e });
       this.audio.chime();
       this.onDrawChange();
@@ -501,14 +669,23 @@ export class App {
     return false;
   }
 
+  private snap(): Snap {
+    return { pts: this.pts.map((p) => ({ ...p })), loose: this.loose.map((pc) => pc.map((p) => ({ ...p }))) };
+  }
+
+  private restore(s: Snap) {
+    this.pts = s.pts;
+    this.loose = s.loose;
+  }
+
   private finishStroke() {
     const top = this.undoStack[this.undoStack.length - 1];
-    if (top && JSON.stringify(top) === JSON.stringify(this.pts)) this.undoStack.pop();
+    if (top && JSON.stringify(top) === JSON.stringify(this.snap())) this.undoStack.pop();
     this.onDrawChange();
   }
 
   private pushUndo() {
-    this.undoStack.push(this.pts.map((p) => ({ ...p })));
+    this.undoStack.push(this.snap());
     if (this.undoStack.length > 60) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -516,8 +693,8 @@ export class App {
   private undo() {
     const prev = this.undoStack.pop();
     if (!prev) return;
-    this.redoStack.push(this.pts);
-    this.pts = prev;
+    this.redoStack.push(this.snap());
+    this.restore(prev);
     this.sel = -1;
     this.audio.click(0.8);
     this.onDrawChange();
@@ -526,18 +703,21 @@ export class App {
   private redo() {
     const next = this.redoStack.pop();
     if (!next) return;
-    this.undoStack.push(this.pts);
-    this.pts = next;
+    this.undoStack.push(this.snap());
+    this.restore(next);
     this.sel = -1;
     this.onDrawChange();
   }
 
   /** Erase the selected dot, or the whole track when none is selected. */
   private erase() {
-    if (!this.pts.length) return;
+    if (!this.pts.length && !this.loose.length) return;
     this.pushUndo();
     if (this.sel >= 0) this.pts.splice(this.sel, 1);
-    else this.pts = [];
+    else {
+      this.pts = [];
+      this.loose = [];
+    }
     this.sel = -1;
     this.audio.thud();
     this.onDrawChange();
@@ -546,7 +726,7 @@ export class App {
   private refreshHandles() {
     if (!this.scene) return;
     const show = this.pts.length ? this.pts.filter((_, i) => !(this.closed && i === this.pts.length - 1)) : [stationExit(this.ch)];
-    this.scene.setHandles(show, this.pts.length ? this.sel : 0);
+    this.scene.setHandles(show, this.pts.length ? this.sel : 0, this.phase === 'build' ? this.loose : []);
   }
 
   /** The drawn part only, while the circuit is open. */
@@ -571,14 +751,18 @@ export class App {
 
   private onDrawChange(save = true) {
     this.closed = isClosed(this.ch, this.pts);
+    // Closing the circuit another way leaves any cut-off pieces behind.
+    if (this.closed) this.loose = [];
     this.path = buildDrawPath(this.ch, this.pts);
     const shown = this.closed ? this.path : this.openSlice(this.path);
+    this.shown = shown;
     this.orbsOn = (this.ch.orbs ?? []).map((o) => {
       const w = orbWorld(this.ch, o);
       return shown.pts.some((p) => Math.hypot(p.x - w.x, p.y - w.y, p.z - w.z) <= ORB_R);
     });
     if (this.scene) {
       this.scene.setDrawTrack(shown);
+      this.scene.setLoose(this.loose.filter((pc) => pc.length > 1).map((pc) => pieceTrack(this.ch, pc)));
       this.scene.setOrbsHit(this.orbsOn);
       this.refreshHandles();
     }
@@ -649,8 +833,14 @@ export class App {
     let msg: string;
     let cls = '';
     if (this.tool === 'move') msg = `Drag to <b>move the camera</b>. Pinch or scroll to zoom.`;
-    else if (this.tool === 'erase') msg = `Tap or swipe over dots to <b>erase</b> them.`;
+    else if (this.tool === 'erase') msg = `Tap or swipe over the track to <b>erase</b> a block. Then draw into the green dot to join it up.`;
     else if (this.tool === 'lift') msg = this.pts.length ? `Drag a dot <b>up or down</b> to change its height.` : `Draw a track first.`;
+    else if (this.tool === 'tilt') {
+      const p = this.pts[this.sel];
+      if (!this.pts.length) msg = `Draw a track first.`;
+      else if (!p) msg = `Drag a dot <b>sideways</b> to tilt the track. Tilts change how hard the curves push.`;
+      else msg = p.b === undefined ? `Tilt: <b>auto</b> (${this.tiltLabel(clampTilt(this.tiltNow(this.sel)))}). Drag sideways to set it.` : `Tilt: <b>${this.tiltLabel(p.b)}</b>. Drag sideways, or tap again for auto.`;
+    } else if (this.loose.length) msg = `Draw into the <b>green dot</b> to join the cut-off track.`;
     else if (!this.pts.length) msg = `<b>Drag</b> to draw. The track starts at the station.`;
     else if (!this.closed) msg = missing ? `Pass every <b>orb</b>, then come back into the station.` : `Bring the track back into the <b>station</b>.`;
     else if (missing) {
@@ -714,6 +904,7 @@ export class App {
       }
     })();
     const stats = [
+      this.dare && !off ? `<span class="pill warm">u/${esc(this.dare.by)} dares you: beat <b>${this.dare.score}</b></span>` : '',
       init.players ? `<span><b>${init.players}</b> builder${init.players === 1 ? '' : 's'} today</span>` : '',
       top ? `<span>Top score <b>${top.score}</b></span>` : '',
       init.streak ? `<span class="streak">${ICON.flame}<b>${init.streak}</b>-day streak</span>` : '',
@@ -751,7 +942,7 @@ export class App {
       this.audio.unlock();
       this.closeOverlay();
       this.enterBuild();
-      if (this.official) this.showSubmitted(this.official, this.init.streak, this.init.bestStreak, true);
+      if (this.official) this.showSubmitted(this.official, this.init.streak);
     });
   }
 
@@ -814,6 +1005,7 @@ export class App {
   private swapChallenge(ch: Challenge, pts: DrawPoint[] = []) {
     this.ch = ch;
     this.pts = pts.map((p) => ({ ...p }));
+    this.loose = [];
     this.undoStack = [];
     this.redoStack = [];
     this.sel = -1;
@@ -942,7 +1134,7 @@ export class App {
       cardEl.prepend(btn);
       if (x.dataset.x !== 'keep') x.hidden = true;
     }
-    const first = ov.querySelector<HTMLElement>('button.primary') ?? ov.querySelector<HTMLElement>('button');
+    const first = ov.querySelector<HTMLElement>('button.primary') ?? ov.querySelector<HTMLElement>('button:not(.card-x):not([hidden])');
     first?.focus({ preventScroll: true });
     return ov;
   }
@@ -1214,8 +1406,11 @@ export class App {
         return;
       }
       this.official = res.result;
+      this.board = this.withMe(this.board, res.result);
       this.audio.chime();
-      this.showSubmitted(res.result, res.streak, res.bestStreak, res.alreadySubmitted);
+      this.init.streak = res.streak;
+      this.init.bestStreak = res.bestStreak;
+      this.showSubmitted(res.result, res.streak);
     } catch (e) {
       this.toast(e instanceof Error ? e.message : 'Submission failed.', 'bad', 4000);
       btn.disabled = false;
@@ -1229,78 +1424,182 @@ export class App {
     return `${challengeLabel(ch)} — ${r.score}/100 | ${riders} | ${r.cost} coins`;
   }
 
-  private showSubmitted(r: OfficialResult, streak: number, best: number, already: boolean) {
+  /** The player's own row merged into a board, for an instant view before the server answers. */
+  private withMe(lb: LeaderboardResponse | null, r: OfficialResult): LeaderboardResponse {
+    const user = this.init.username ?? 'You';
+    const rank = r.rank ?? 1;
+    const me: LeaderEntry = { rank, user, score: r.score, minRider: r.minRider, cost: r.cost, riderScores: r.riderScores, route: r.route };
+    const others = (lb?.entries ?? []).filter((e) => e.user !== user);
+    const entries = rank <= 10 ? [...others.slice(0, rank - 1), me, ...others.slice(rank - 1)].slice(0, 10).map((e, i) => ({ ...e, rank: i + 1 })) : others;
+    return { type: 'leaderboard', entries, me, players: Math.max(r.players, entries.length) };
+  }
+
+  private async refreshBoard(): Promise<LeaderboardResponse> {
+    const lb = await this.platform.leaderboard(this.ch.id);
+    this.board = lb;
+    return lb;
+  }
+
+  /** Leaderboard rows: tap one to ride that route. Shows the player's row even below the cut. */
+  private boardRows(lb: LeaderboardResponse | null, limit: number): string {
+    if (!lb) return `<div class="mrow skel"><span></span><span></span><span></span></div>`.repeat(3);
+    const mine = this.init.username ?? 'You';
+    const row = (e: LeaderEntry) => `
+      <button class="mrow${e.user === mine ? ' me' : ''}" data-route="${esc(e.route)}" data-user="${esc(e.user)}" aria-label="Ride ${esc(e.user)}’s route">
+        <span class="mr">${e.rank}</span><span class="mu">${esc(e.user)}</span><span class="ms">${e.score}</span><span class="mc">${ICON.coin}${e.cost}</span><span class="mp">${ICON.play}</span>
+      </button>`;
+    const top = lb.entries.slice(0, limit);
+    if (!top.length) return `<div class="mempty">No rides yet. Be the first.</div>`;
+    const me = lb.me ?? null;
+    const extra = me && !top.some((e) => e.user === me.user) ? `<div class="mgap">···</div>${row(me)}` : '';
+    return top.map(row).join('') + extra;
+  }
+
+  private bindRows(root: Element) {
+    root.querySelectorAll<HTMLButtonElement>('.mrow[data-route]').forEach((b) =>
+      b.addEventListener('click', () => this.replay(b.dataset.route ?? '', b.dataset.user ?? 'a builder'))
+    );
+  }
+
+  /** Small tags under the score: rank, who you beat or who to chase, a friend's dare, streak. */
+  private doneChips(r: OfficialResult, lb: LeaderboardResponse | null, streak: number): string {
+    const out: string[] = [];
+    const rank = lb?.me?.rank ?? r.rank;
+    const players = Math.max(lb?.players ?? 0, r.players, rank ?? 0);
+    if (rank) out.push(`<span class="pill">#${rank} of ${players}</span>`);
+    const mine = this.init.username ?? 'You';
+    const list = lb?.entries ?? [];
+    if (rank === 1) {
+      const next = list.find((e) => e.user !== mine);
+      out.push(next ? `<span class="pill good">beat u/${esc(next.user)}${r.score > next.score ? ` by ${r.score - next.score}` : ''}</span>` : `<span class="pill good">first on the board</span>`);
+    } else if (rank && list[0] && list[0].user !== mine) {
+      const gap = list[0].score - r.score;
+      out.push(`<span class="pill warm">${gap > 0 ? `${gap} to catch u/${esc(list[0].user)}` : `tied with u/${esc(list[0].user)}`}</span>`);
+    }
+    if (this.dare) {
+      out.push(r.score > this.dare.score ? `<span class="pill good">beat u/${esc(this.dare.by)}’s dare</span>` : `<span class="pill warm">u/${esc(this.dare.by)}’s dare: ${this.dare.score}</span>`);
+    }
+    if (streak > 1) out.push(`<span class="pill">${ICON.flame}${streak}-day streak</span>`);
+    return out.join('');
+  }
+
+  private showSubmitted(r: OfficialResult, streak: number) {
     this.setPhase('results');
-    const nextIn = countdown(this.init.nextAt - Date.now());
+    const ch = this.ch;
+    const i = CHALLENGES.findIndex((c) => c.id === ch.id);
+    const next = CHALLENGES[(i + 1) % CHALLENGES.length];
+    const canNext = !!this.platform.openPark && !!next && next.id !== ch.id;
     const ov = this.overlay(`
-      <div class="card submitted">
-        <div class="kicker">${already ? 'Your official ride' : 'Official ride locked in'}</div>
-        <div class="score-row">
-          <div class="big-score"><span>${r.score}</span><small>/100</small></div>
-          <div class="score-meta">
-            ${r.rank ? `<div class="rank">Rank <b>#${r.rank}</b> of ${r.players} builder${r.players === 1 ? '' : 's'}</div>` : ''}
-            <div>${this.ch.riders.map((rd, i) => `${esc(rd.name)} <b>${r.riderScores[i] ?? 0}</b>`).join(' · ')}</div>
-            <div>${ICON.coin} ${r.cost} coins</div>
-          </div>
+      <div class="card done">
+        <button id="sub-close" data-x hidden>Close</button>
+        <div class="dk"><span>${esc(challengeLabel(ch))}</span><i></i></div>
+        <div class="done-head" aria-label="Score ${r.score} out of 100, ${r.cost} coins"><b>${r.score}</b><small>/100</small><span class="sep">·</span><span class="cost">${ICON.coin}${r.cost}</span></div>
+        <div class="done-chips" id="done-chips">${this.doneChips(r, this.board, streak)}</div>
+        <div class="mini-board" id="done-board">${this.boardRows(this.board, 3)}</div>
+        <button class="btn primary big" id="sub-next">${canNext ? 'Play next park' : 'Keep tinkering'}</button>
+        <div class="done-pair">
+          <button class="btn soft" id="sub-share">Share my route</button>
+          ${this.platform.challenge ? `<button class="btn soft" id="sub-dare">Challenge others</button>` : ''}
         </div>
-        <div class="streak-row">${ICON.flame}<span><b>${streak}</b>-day builder streak${best > streak ? ` · best ${best}` : ''}</span><span class="next">Next park in <b>${nextIn}</b> · new riders every day</span></div>
-        <div class="share-box"><code>${esc(this.shareText(r))}</code></div>
-        <div class="result-btns">
-          <button class="btn ghost" id="sub-practice">${ICON.back} Keep tinkering</button>
-          <button class="btn ghost" id="sub-share">${ICON.comment} ${esc(this.platform.shareLabel)}</button>
-          <button class="btn primary" id="sub-board">${ICON.trophy} Leaderboard & replays</button>
-        </div>
-        ${this.init.community ? `<p class="fineprint">${this.platform.kind === 'reddit' ? `Join <a href="#" id="sub-join">${esc(this.init.community)}</a> for tomorrow’s riders and to compare designs in the comments.` : `Play the daily ranked version on Reddit: <b>${esc(this.init.community)}</b>.`}</p>` : ''}
+        ${this.testingPark ? '' : `<button class="done-link" id="sub-make">Build your own park →</button>`}
       </div>`, 'results-ov');
-    ov.querySelector('#sub-practice')?.addEventListener('click', () => {
+    const tinker = () => {
       this.closeOverlay();
       this.enterBuild();
+    };
+    ov.querySelector('#sub-close')?.addEventListener('click', tinker);
+    ov.querySelector('#sub-next')?.addEventListener('click', (e) => {
+      if (!canNext || !next) return tinker();
+      const b = e.currentTarget as HTMLButtonElement;
+      b.disabled = true;
+      b.textContent = 'Opening…';
+      void this.platform.openPark!(next.id).catch((err: unknown) => {
+        this.toast(err instanceof Error ? err.message : 'Could not open that park.', 'bad');
+        b.disabled = false;
+        b.textContent = 'Play next park';
+      });
     });
-    ov.querySelector('#sub-board')?.addEventListener('click', () => void this.showLeaderboard());
     ov.querySelector('#sub-share')?.addEventListener('click', async (e) => {
-      const msg = await this.platform.share(this.shareText(r), this.ch.id, e).catch((err: unknown) => (err instanceof Error ? err.message : 'Could not share.'));
-      this.toast(msg, 'good', 3000);
+      const b = e.currentTarget as HTMLButtonElement;
+      b.disabled = true;
+      try {
+        this.toast(await this.platform.share(this.shareText(r), ch.id, e), 'good', 3200);
+      } catch (err) {
+        this.toast(err instanceof Error ? err.message : 'Could not share.', 'bad', 3500);
+      } finally {
+        b.disabled = false;
+      }
     });
-    ov.querySelector('#sub-join')?.addEventListener('click', (e) => {
-      e.preventDefault();
-      this.platform.openCommunity?.();
+    ov.querySelector('#sub-dare')?.addEventListener('click', async () => {
+      const by = this.init.username;
+      try {
+        const msg = await this.platform.challenge!(
+          `Beat my ${r.score} on ${challengeLabel(ch)}`,
+          `I drew a coaster that scored ${r.score}/100 for ${r.cost} coins. Can you beat it?`,
+          by ? encodeDare({ by, score: r.score, park: ch.id }) : ''
+        );
+        if (msg) this.toast(msg, 'good', 3000);
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return; // share sheet closed
+        this.toast(err instanceof Error ? err.message : 'Could not open sharing.', 'bad');
+      }
     });
+    ov.querySelector('#sub-make')?.addEventListener('click', () => this.openEditor());
+    const boardEl = ov.querySelector('#done-board')!;
+    this.bindRows(boardEl);
+    void this.refreshBoard()
+      .then((lb) => {
+        if (!ov.contains(boardEl)) return;
+        ov.querySelector('#done-chips')!.innerHTML = this.doneChips(r, lb, streak);
+        boardEl.innerHTML = this.boardRows(lb, 3);
+        this.bindRows(boardEl);
+      })
+      .catch(() => undefined);
+  }
+
+  private boardFoot(lb: LeaderboardResponse | null): string {
+    if (!lb?.players) return '';
+    return `${lb.players} builder${lb.players === 1 ? '' : 's'} today · tap a ride to watch it`;
   }
 
   // ---------- Leaderboard & replays ----------
   private async showLeaderboard() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     const prevPhase = this.phase;
-    const ov = this.overlay(`<div class="card board"><div class="kicker">Leaderboard · ${esc(challengeLabel(this.ch))}</div><h2>Today’s best designs</h2><div class="board-list" id="board-list"><div class="muted">Loading…</div></div><div class="result-btns"><button class="btn ghost" id="board-close" data-x>${ICON.back} Back</button></div></div>`, 'results-ov');
+    const ov = this.overlay(`
+      <div class="card board">
+        <button id="board-close" data-x hidden>Back</button>
+        <div class="dk"><span>${esc(challengeLabel(this.ch))}</span><i></i></div>
+        <h2>Today’s best rides</h2>
+        <div class="mini-board" id="board-list">${this.boardRows(this.board, 10)}</div>
+        <p class="board-foot" id="board-foot">${this.boardFoot(this.board)}</p>
+      </div>`, 'results-ov');
     ov.querySelector('#board-close')?.addEventListener('click', () => {
       this.closeOverlay();
       if (prevPhase === 'intro') this.showIntro();
+      else if (prevPhase === 'results' && this.official) this.showSubmitted(this.official, this.init.streak);
       else this.enterBuild();
     });
-    try {
-      const lb = await this.platform.leaderboard(this.ch.id);
-      const list = ov.querySelector('#board-list');
-      if (!list) return;
-      if (!lb.entries.length) {
-        list.innerHTML = `<div class="empty">No official rides yet. ${this.official ? '' : 'Submit yours to claim the top spot!'}</div>`;
-        return;
+    const list = ov.querySelector('#board-list')!;
+    const foot = ov.querySelector('#board-foot')!;
+    this.bindRows(list);
+    const load = async () => {
+      try {
+        const lb = await this.refreshBoard();
+        if (!ov.contains(list)) return;
+        list.innerHTML = this.boardRows(lb, 10);
+        foot.innerHTML = this.boardFoot(lb);
+        this.bindRows(list);
+      } catch (e) {
+        if (!ov.contains(list)) return;
+        foot.innerHTML = `${esc(e instanceof Error ? e.message : 'Could not refresh.')} <button class="link-btn" id="board-retry">Retry</button>`;
+        foot.querySelector('#board-retry')?.addEventListener('click', () => {
+          foot.textContent = 'Refreshing…';
+          void load();
+        });
       }
-      const row = (e: LeaderEntry, me = false) => `
-        <div class="brow${me ? ' me' : ''}">
-          <span class="brank">${e.rank}</span>
-          <span class="buser">${esc(e.user)}</span>
-          <span class="bscore"><b>${e.score}</b><small>min ${e.minRider}</small></span>
-          <span class="bcost">${ICON.coin}${e.cost}</span>
-          <button class="chip" data-route="${esc(e.route)}" data-user="${esc(e.user)}" aria-label="Replay ${esc(e.user)}'s ride">${ICON.play}<span>Replay</span></button>
-        </div>`;
-      list.innerHTML = lb.entries.map((e) => row(e, e.user === lb.me?.user)).join('') + (lb.me && lb.me.rank > lb.entries.length ? `<div class="bsep">…</div>${row(lb.me, true)}` : '') + `<div class="muted small">${lb.players} builder${lb.players === 1 ? '' : 's'} ranked · ties go to the happier lowest rider, then the cheaper track.</div>`;
-      list.querySelectorAll<HTMLButtonElement>('button[data-route]').forEach((b) =>
-        b.addEventListener('click', () => this.replay(b.dataset.route ?? '', b.dataset.user ?? 'a builder'))
-      );
-    } catch (e) {
-      const list = ov.querySelector('#board-list');
-      if (list) list.innerHTML = `<div class="empty">${esc(e instanceof Error ? e.message : 'Could not load the leaderboard.')}</div>`;
-    }
+    };
+    await load();
   }
 
   private replay(code: string, user: string) {

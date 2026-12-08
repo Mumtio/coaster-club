@@ -237,15 +237,21 @@ api.post('/submit', async (c) => {
 api.get('/leaderboard', async (c) => {
   const postId = context.postId;
   if (!postId) return c.json<LeaderboardResponse>({ type: 'leaderboard', entries: [], me: null, players: 0 });
-  const user = await currentUser();
-  const [entries, players] = await Promise.all([topEntries(postId), redis.zCard(keys.rank(postId))]);
-  let me: LeaderEntry | null = null;
-  if (user) {
-    const r = await readResult(postId, user);
-    const rank = await rankOf(postId, user);
-    if (r && rank) me = { rank, user, score: r.score, minRider: r.minRider, cost: r.cost, riderScores: r.riderScores, route: r.route };
+  try {
+    const user = await currentUser();
+    const [entries, players, r, rank] = await Promise.all([
+      topEntries(postId),
+      redis.zCard(keys.rank(postId)),
+      user ? readResult(postId, user) : Promise.resolve(null),
+      user ? rankOf(postId, user) : Promise.resolve(null),
+    ]);
+    const me: LeaderEntry | null =
+      user && r && rank ? { rank, user, score: r.score, minRider: r.minRider, cost: r.cost, riderScores: r.riderScores, route: r.route } : null;
+    return c.json<LeaderboardResponse>({ type: 'leaderboard', entries, me, players });
+  } catch (error) {
+    console.error('leaderboard failed', error);
+    return c.json<ErrorResponse>({ status: 'error', message: 'Could not load the leaderboard.' }, 500);
   }
-  return c.json<LeaderboardResponse>({ type: 'leaderboard', entries, me, players });
 });
 
 api.post('/share', async (c) => {
@@ -260,17 +266,23 @@ api.post('/share', async (c) => {
   const info = await postInfo(postId);
   const ch = info.challenge;
   const riders = ch.riders.map((rd, i) => `${rd.name} ${r.riderScores[i] ?? 0}`).join(' • ');
+  const rank = await rankOf(postId, user);
   const text =
-    `🎢 **${challengeLabel(ch)} — ${r.score}/100** | ${riders} | ${r.cost}/${ch.budget} coins` +
-    `${r.rank ? ` | rank #${r.rank}` : ''}\n\n` +
-    `Open the leaderboard to replay my design.`;
+    `🎢 **${challengeLabel(ch)} — ${r.score}/100** · ${riders} · ${r.cost} coins` +
+    `${rank ? ` · rank #${rank}` : ''}\n\n` +
+    `Open the leaderboard and tap my name to ride my route.`;
   try {
+    let done = false;
     if (body.asUser) {
-      await reddit.submitComment({ id: postId, text, runAs: 'USER' });
-    } else {
-      await reddit.submitComment({ id: postId, text: `u/${user} built: ${text}` });
+      try {
+        await reddit.submitComment({ id: postId, text, runAs: 'USER' });
+        done = true;
+      } catch (error) {
+        console.error('share as user failed, posting as the app', error);
+      }
     }
-    return c.json<ShareResponse>({ ok: true, message: 'Your ride was posted in the comments.' });
+    if (!done) await reddit.submitComment({ id: postId, text: `u/${user}’s route: ${text}` });
+    return c.json<ShareResponse>({ ok: true, message: 'Your route is in the comments.' });
   } catch (error) {
     console.error('share failed', error);
     await redis.del(keys.shared(postId, user));

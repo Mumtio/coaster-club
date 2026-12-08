@@ -13,8 +13,13 @@ export const CLOSE_R = 0.6;
 /** An orb is passed when the lead car comes this close (world units). */
 export const ORB_R = 0.9;
 
-/** A control point: x, z in cell units (cell centres are integers), h in levels. */
-export type DrawPoint = { x: number; z: number; h: number };
+/**
+ * A control point: x, z in cell units (cell centres are integers), h in levels.
+ * b: the player's own tilt in degrees (multiples of 15, + leans right); absent = automatic.
+ */
+export type DrawPoint = { x: number; z: number; h: number; b?: number };
+export const TILT_STEP = 15;
+export const TILT_MAX = 90;
 
 export type DrawPath = PathLike & {
   types: PieceType[];
@@ -26,30 +31,51 @@ export type DrawPath = PathLike & {
 const q4 = (v: number) => Math.round(v * 4) / 4;
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
+export const clampTilt = (b: number) => clamp(Math.round(b / TILT_STEP) * TILT_STEP, -TILT_MAX, TILT_MAX);
+
 export function clampPoint(ch: Challenge, p: DrawPoint): DrawPoint {
   const { width: W, height: H } = ch.terrain;
-  return { x: clamp(q4(p.x), -0.5, W - 0.5), z: clamp(q4(p.z), -0.5, H - 0.5), h: clamp(q4(p.h), 0, MAX_H) };
+  const out: DrawPoint = { x: clamp(q4(p.x), -0.5, W - 0.5), z: clamp(q4(p.z), -0.5, H - 0.5), h: clamp(q4(p.h), 0, MAX_H) };
+  if (p.b !== undefined && Number.isFinite(p.b)) out.b = clampTilt(p.b);
+  return out;
 }
 
 // ---------- codec: 3 base64url chars per point (x·4+2, z·4+2, h·4) ----------
+// With any hand-set tilt: '~' then 4 chars per point, the 4th 0 = auto, 1..13 = tilt/15 + 7.
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const TILT_N = TILT_MAX / TILT_STEP;
 
 export function encodeDraw(pts: DrawPoint[]): string {
-  return pts
-    .slice(0, MAX_POINTS)
-    .map((p) => B64[clamp(Math.round(p.x * 4) + 2, 0, 63)]! + B64[clamp(Math.round(p.z * 4) + 2, 0, 63)]! + B64[clamp(Math.round(p.h * 4), 0, 63)]!)
+  const list = pts.slice(0, MAX_POINTS);
+  const tilted = list.some((p) => p.b !== undefined);
+  const body = list
+    .map((p) => {
+      const xyz = B64[clamp(Math.round(p.x * 4) + 2, 0, 63)]! + B64[clamp(Math.round(p.z * 4) + 2, 0, 63)]! + B64[clamp(Math.round(p.h * 4), 0, 63)]!;
+      return tilted ? xyz + B64[p.b === undefined ? 0 : clampTilt(p.b) / TILT_STEP + TILT_N + 1]! : xyz;
+    })
     .join('');
+  return tilted ? `~${body}` : body;
 }
 
 export function decodeDraw(s: unknown): DrawPoint[] | null {
-  if (typeof s !== 'string' || s.length === 0 || s.length % 3 !== 0 || s.length > MAX_POINTS * 3) return null;
+  if (typeof s !== 'string') return null;
+  const tilted = s.startsWith('~');
+  const body = tilted ? s.slice(1) : s;
+  const w = tilted ? 4 : 3;
+  if (body.length === 0 || body.length % w !== 0 || body.length > MAX_POINTS * w) return null;
   const out: DrawPoint[] = [];
-  for (let i = 0; i < s.length; i += 3) {
-    const a = B64.indexOf(s[i]!);
-    const b = B64.indexOf(s[i + 1]!);
-    const c = B64.indexOf(s[i + 2]!);
+  for (let i = 0; i < body.length; i += w) {
+    const a = B64.indexOf(body[i]!);
+    const b = B64.indexOf(body[i + 1]!);
+    const c = B64.indexOf(body[i + 2]!);
     if (a < 0 || b < 0 || c < 0 || c > MAX_H * 4) return null;
-    out.push({ x: (a - 2) / 4, z: (b - 2) / 4, h: c / 4 });
+    const p: DrawPoint = { x: (a - 2) / 4, z: (b - 2) / 4, h: c / 4 };
+    if (tilted) {
+      const t = B64.indexOf(body[i + 3]!);
+      if (t < 0 || t > TILT_N * 2 + 1) return null;
+      if (t > 0) p.b = (t - TILT_N - 1) * TILT_STEP;
+    }
+    out.push(p);
   }
   return out;
 }
@@ -127,6 +153,7 @@ function catmull(p0: Vec, p1: Vec, p2: Vec, p3: Vec, u: number): Vec {
 /** Banking: each curve leans for the speed the train should have there. */
 const BANK_MAX = 1.3;
 const BANK_VMIN = 6;
+const TILT_RAD = (TILT_MAX * Math.PI) / 180;
 
 /**
  * The full circuit: station (entry → exit), then the drawn spline back to the
@@ -144,9 +171,20 @@ export function buildDrawPath(ch: Challenge, pts: DrawPoint[]): DrawPath {
   const ext = [centre, ...ctrl, centre];
 
   const P: Vec[] = [];
+  // Hand-set tilt per sample: angle (radians, + leans right) and how much it overrides the automatic bank.
+  const tiltA: number[] = [];
+  const tiltW: number[] = [];
+  const tiltOf = (e: number) => {
+    const b = user[e - 3]?.b;
+    return b === undefined ? undefined : (b * Math.PI) / 180;
+  };
   // Station straight, entry to exit.
   const e0 = W(sx - 0.5, sz);
-  for (let i = 0; i < 10; i++) P.push({ x: e0.x + (TILE * i) / 10, y: e0.y, z: e0.z });
+  for (let i = 0; i < 10; i++) {
+    P.push({ x: e0.x + (TILE * i) / 10, y: e0.y, z: e0.z });
+    tiltA.push(0);
+    tiltW.push(0);
+  }
   const stationEnd = P.length;
   for (let i = 1; i < ext.length - 2; i++) {
     const p0 = ext[i - 1]!;
@@ -155,14 +193,32 @@ export function buildDrawPath(ch: Challenge, pts: DrawPoint[]): DrawPath {
     const p3 = ext[i + 2]!;
     const d = Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
     const n = Math.max(2, Math.ceil(d / 0.2));
+    const b1 = tiltOf(i);
+    const b2 = tiltOf(i + 1);
     for (let k = 0; k < n; k++) {
-      const c = catmull(p0, p1, p2, p3, k / n);
+      const u = k / n;
+      const c = catmull(p0, p1, p2, p3, u);
       // Splines overshoot a little: never dip below the ground or above the sky limit.
       c.y = Math.min(WORLD.BASE + WORLD.LEVEL * MAX_H, Math.max(WORLD.BASE, c.y));
       P.push(c);
+      if (b1 !== undefined && b2 !== undefined) {
+        tiltA.push(b1 + (b2 - b1) * u);
+        tiltW.push(1);
+      } else if (b1 !== undefined) {
+        tiltA.push(b1);
+        tiltW.push(1 - u);
+      } else if (b2 !== undefined) {
+        tiltA.push(b2);
+        tiltW.push(u);
+      } else {
+        tiltA.push(0);
+        tiltW.push(0);
+      }
     }
   }
   P.push({ ...e0 });
+  tiltA.push(0);
+  tiltW.push(0);
 
   const cum: number[] = [0];
   for (let i = 1; i < P.length; i++) cum.push(cum[i - 1]! + Math.hypot(P[i]!.x - P[i - 1]!.x, P[i]!.y - P[i - 1]!.y, P[i]!.z - P[i - 1]!.z));
@@ -217,6 +273,17 @@ export function buildDrawPath(ch: Challenge, pts: DrawPoint[]): DrawPath {
     const v2 = BANK_VMIN * BANK_VMIN + 2 * 9.81 * 8 * Math.max(0, top - b.y);
     bank[i] = Math.min(BANK_MAX, Math.atan((v2 * (k / 8)) / 9.81));
     lean[i] = k > 1e-6 ? { x: kx / k, y: 0, z: kz / k } : { x: 0, y: 0, z: 0 };
+    const w = tiltW[i]!;
+    if (w > 0) {
+      // Blend toward the hand-set tilt: lean to the right of travel by its angle.
+      const tx = c.x - a.x, tz = c.z - a.z;
+      const tl = Math.hypot(tx, tz) || 1e-6;
+      const ax = lean[i]!.x * bank[i]! * (1 - w) + (-tz / tl) * tiltA[i]! * w;
+      const az = lean[i]!.z * bank[i]! * (1 - w) + (tx / tl) * tiltA[i]! * w;
+      const m = Math.hypot(ax, az);
+      bank[i] = m;
+      lean[i] = m > 1e-9 ? { x: ax / m, y: 0, z: az / m } : { x: 0, y: 0, z: 0 };
+    }
   }
   const ups: Vec[] = [];
   for (let i = 0; i < n; i++) {
@@ -228,7 +295,7 @@ export function buildDrawPath(ch: Challenge, pts: DrawPoint[]): DrawPath {
     }
     bx /= m;
     bz /= m;
-    const ang = Math.min(BANK_MAX, Math.hypot(bx, bz));
+    const ang = Math.min(TILT_RAD, Math.hypot(bx, bz));
     const dl = Math.hypot(bx, bz) || 1;
     const sn = Math.sin(ang);
     ups.push({ x: (bx / dl) * sn, y: Math.cos(ang), z: (bz / dl) * sn });
@@ -240,6 +307,25 @@ export function buildDrawPath(ch: Challenge, pts: DrawPoint[]): DrawPath {
     h: (p.y - WORLD.BASE) / WORLD.LEVEL,
   }));
   return { pts: P, ups, cum, tileAtSample, tileStart, length, types, cells, closed: true };
+}
+
+/** A loose piece cut off by the eraser: a plain spline through its points, for display only. */
+export function pieceTrack(ch: Challenge, pts: DrawPoint[]): DrawPath {
+  const V = pts.map((p) => toWorld(ch, clampPoint(ch, p)));
+  const P: Vec[] = [];
+  for (let i = 0; i < V.length - 1; i++) {
+    const p0 = V[Math.max(0, i - 1)]!;
+    const p1 = V[i]!;
+    const p2 = V[i + 1]!;
+    const p3 = V[Math.min(V.length - 1, i + 2)]!;
+    const n = Math.max(2, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z) / 0.2));
+    for (let k = 0; k < n; k++) P.push(catmull(p0, p1, p2, p3, k / n));
+  }
+  if (V.length > 1) P.push({ ...V[V.length - 1]! });
+  const cum: number[] = [0];
+  for (let i = 1; i < P.length; i++) cum.push(cum[i - 1]! + Math.hypot(P[i]!.x - P[i - 1]!.x, P[i]!.y - P[i - 1]!.y, P[i]!.z - P[i - 1]!.z));
+  const cells = P.map((p) => ({ x: p.x / WORLD.TILE + (ch.terrain.width - 1) / 2, z: p.z / WORLD.TILE + (ch.terrain.height - 1) / 2, h: (p.y - WORLD.BASE) / WORLD.LEVEL }));
+  return { pts: P, ups: P.map(() => ({ x: 0, y: 1, z: 0 })), cum, tileAtSample: P.map(() => 0), tileStart: [0], length: cum[cum.length - 1] ?? 0, types: ['straight'], cells, closed: false };
 }
 
 const OBSTACLE: Record<string, string> = { rock: 'the rocks', tree: 'an old tree', hill: 'the hill' };
