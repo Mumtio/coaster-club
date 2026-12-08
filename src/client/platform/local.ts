@@ -40,11 +40,15 @@ export function createLocalPlatform(): Platform {
   const parkCode = new URLSearchParams(location.search).get('park');
   const custom = parkCode ? decodePark(parkCode) : null;
   const byId = (id: string) => challengeById(id) ?? (custom && custom.id === id ? custom : null);
+  // ?p=ID plays any park from the list (the web stand-in for a park's own post).
+  const pickId = new URLSearchParams(location.search).get('p');
+  const picked = pickId ? challengeById(pickId) : null;
+  const todayBase = challengeForDay(day).id.replace(/-r\d+$/, '');
   return {
     kind: 'web',
     shareLabel: 'Copy result',
     async init(): Promise<InitResponse> {
-      const ch = custom ?? challengeForDay(day);
+      const ch = custom ?? picked ?? challengeForDay(day);
       const official = get<OfficialResult | null>(`result:${ch.id}`, null);
       const streak = get<{ last: string; n: number; best: number }>('streak', { last: '', n: 0, best: 0 });
       const today = utcDateString(now);
@@ -64,6 +68,7 @@ export function createLocalPlatform(): Platform {
         players: official ? 1 : 0,
         nextAt: Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate()) + DAY,
         community: 'r/Coasterclubdraw',
+        daily: !custom && !picked,
       };
     },
     async submit(challengeId, route) {
@@ -111,8 +116,27 @@ export function createLocalPlatform(): Platform {
         return text;
       }
     },
-    async challenge(_challengeId, text) {
-      const url = location.origin + location.pathname;
+    async parks() {
+      const posts: Record<string, { postId: string; players: number }> = {};
+      const mine: Record<string, number> = {};
+      for (const c of CHALLENGES) {
+        posts[c.id] = { postId: '', players: 0 };
+        const r = get<OfficialResult | null>(`result:${c.id}`, null);
+        if (r) mine[c.id] = r.score;
+      }
+      return { type: 'parks', todayId: todayBase, todayPostId: null, posts, mine };
+    },
+    async openPark(challengeId) {
+      const u = new URL(location.href);
+      u.search = '';
+      if (challengeId !== todayBase) u.searchParams.set('p', challengeId);
+      location.assign(u.toString());
+      return new Promise<void>(() => {});
+    },
+    async challenge(challengeId, text) {
+      const u = new URL(location.origin + location.pathname);
+      if (challengeId !== challengeForDay(day).id) u.searchParams.set('p', challengeId.replace(/-r\d+$/, ''));
+      const url = u.toString();
       if (navigator.share) {
         await navigator.share({ text, url });
         return { message: '' };

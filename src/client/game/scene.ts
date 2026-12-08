@@ -99,7 +99,7 @@ export class GameScene {
     crashCam: THREE.Vector3 | null;
     hold: number;
   } | null = null;
-  rideView: 'park' | 'train' = 'train';
+  rideView: 'park' | 'train' = 'park';
   onFrame: (() => void) | null = null;
 
   constructor(private container: HTMLElement, private ch: Challenge, quality: Quality) {

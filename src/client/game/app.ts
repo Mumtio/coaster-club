@@ -182,7 +182,7 @@ export class App {
             </div>
             <div class="icon-group">
               <button class="icon-btn" id="btn-music" aria-label="${this.audio.musicOn ? 'Turn music off' : 'Turn music on'}">${this.audio.musicOn ? ICON.music : ICON.musicOff}</button>
-              <button class="icon-btn" id="btn-mute" aria-label="Mute sound">${this.audio.muted ? ICON.mute : ICON.sound}</button>
+              <button class="icon-btn" id="btn-mute" aria-label="${this.audio.muted ? 'Unmute sound' : 'Mute sound'}">${this.audio.muted ? ICON.mute : ICON.sound}</button>
             </div>
           </div>
         </header>
@@ -293,9 +293,9 @@ export class App {
   private guidePlan(): { text: string; btn?: HTMLElement | null; at?: DrawPoint; from?: DrawPoint; to?: DrawPoint; short?: boolean } {
     const step = this.guideStep;
     const toolBtn = (t: Tool) => this.els.tools!.querySelector<HTMLElement>(`[data-tool="${t}"]`);
-    if (step >= 3) return { text: GUIDE_TIPS[3]!, btn: this.els['btn-test'] ?? null };
     const orbs = this.ch.orbs ?? [];
-    if (step === 1 && this.shown) {
+    // Closed but an orb is still dark: lift the track into it before Run.
+    if ((step === 1 || step >= 3) && this.shown) {
       // The steel passes right under (or over) an orb: change the height of the dot nearest it.
       let bestOrb = -1;
       let bd = ORB_R;
@@ -328,6 +328,7 @@ export class App {
         return { text: p.h < o.h ? 'Drag this dot up' : 'Drag this dot down', at: p, from: p, to: { ...p, h: o.h } };
       }
     }
+    if (step >= 3) return { text: GUIDE_TIPS[3]!, btn: this.els['btn-test'] ?? null };
     if (this.tool !== 'draw') return { text: 'Tap Draw', btn: toolBtn('draw') };
     const end = this.endPoint();
     if (step === 2) {
@@ -1084,10 +1085,11 @@ export class App {
       init.players ? `<span><b>${init.players}</b> builder${init.players === 1 ? '' : 's'} today</span>` : '',
       top ? `<span>Top score <b>${top.score}</b></span>` : '',
       init.streak ? `<span class="streak">${ICON.flame}<b>${init.streak}</b>-day streak</span>` : '',
+      off ? `<span>${this.untilNext()}</span>` : '',
     ].filter(Boolean).join('');
     const ov = this.overlay(`
       <div class="card intro">
-        <div class="kicker">${ch.number > 0 ? `Daily puzzle · ${fmtDate(init.dateUTC)}` : 'Player-made park'}</div>
+        <div class="kicker">${ch.number > 0 ? (init.daily === false ? `Park #${String(ch.number).padStart(3, '0')}` : `Daily puzzle · ${fmtDate(init.dateUTC)}`) : 'Player-made park'}</div>
         <div class="intro-title"><h1>${esc(challengeLabel(ch))}</h1><span class="coin-chip orb-chip" aria-label="${(ch.orbs ?? []).length} checkpoints"><i></i><b>${(ch.orbs ?? []).length}</b></span></div>
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, 'neutral', undefined, true, i)).join('')}</div>
         <div class="intro-foot">
@@ -1096,7 +1098,7 @@ export class App {
             ${off ? `<button class="btn ghost" id="intro-result">Your ride: <b>${off.score}</b>${off.rank ? ` · #${off.rank}` : ''}</button>` : ''}
             ${this.testingPark || !this.platform.openPark ? '' : `<button class="btn ghost" id="intro-parks">${ICON.map} All parks</button>`}
             ${this.testingPark ? '' : `<button class="btn ghost" id="intro-make">${ICON.build} Build a park</button>`}
-            <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : ch.number === 0 ? 'Play this park' : firstTime ? 'Start drawing' : 'Draw today’s ride'}</button>
+            <button class="btn primary" id="intro-go">${off ? 'Keep tinkering' : ch.number === 0 || init.daily === false ? 'Play this park' : firstTime ? 'Start drawing' : 'Draw today’s ride'}</button>
           </div>
         </div>
       </div>`);
@@ -1127,14 +1129,15 @@ export class App {
     if (this.phase === 'ride' || this.phase === 'replay' || this.phase === 'editor' || !this.platform.openPark) return;
     const prev = this.phase;
     const MOOD: Record<Challenge['mood'], string> = { day: 'Day', sunset: 'Sunset', golden: 'Golden hour', festival: 'Festival', night: 'Night' };
-    const card = (todayId: string, players: Record<string, number>) =>
+    const card = (todayId: string, players: Record<string, number>, mine: Record<string, number> = {}) =>
       CHALLENGES.map((c) => {
         const today = c.id === todayId;
         const n = players[c.id] ?? 0;
+        const my = mine[c.id];
         return `<button class="pk${today ? ' today' : ''}" data-id="${esc(c.id)}">
           <span class="pk-num">#${String(c.number).padStart(3, '0')}${today ? ' · Today' : ''}</span>
           <b>${esc(c.name)}</b>
-          <span class="pk-tag">${c.biome === 'canyon' ? 'Canyon' : 'Park'} · ${MOOD[c.mood]}${n ? ` · ${n} played` : ''}</span>
+          <span class="pk-tag">${c.biome === 'canyon' ? 'Canyon' : 'Park'} · ${MOOD[c.mood]}${n ? ` · ${n} played` : ''}${my !== undefined ? ` · you ${my}` : ''}</span>
           <span class="pk-riders">${c.riders.map((r) => portraitSVG(r.look, 'neutral', 30)).join('')}</span>
         </button>`;
       }).join('');
@@ -1169,7 +1172,7 @@ export class App {
       const grid = ov.querySelector('#pk-grid');
       if (!grid) return;
       const players = Object.fromEntries(Object.entries(info.posts).map(([k, v]) => [k, v.players]));
-      grid.innerHTML = card(info.todayId, players);
+      grid.innerHTML = card(info.todayId, players, info.mine);
       bind();
     } catch {
       /* the plain grid still works */
@@ -1361,7 +1364,8 @@ export class App {
     this.scene.setDrawTrack(path);
     this.scene.setOrbsHit([]);
     this.els['tel-orbs']!.innerHTML = `<i></i>0/${(this.ch.orbs ?? []).length}`;
-    const startView: 'park' | 'train' = reducedMotion ? 'park' : 'train';
+    // Rides open in park view; the Train view button switches to the front car.
+    const startView: 'park' | 'train' = 'park';
     this.scene.startDrawRide(
       path,
       opts,
@@ -1541,7 +1545,7 @@ export class App {
         <div class="result-btns">
           <button class="btn ghost" id="res-edit" data-x="keep">${ICON.back} Keep editing</button>
           <button class="btn ghost" id="res-replay">${ICON.play} Watch again</button>
-          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : this.init.hub && this.platform.openPark ? `<button class="btn primary" id="res-parks">${ICON.map} Play a ranked park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
+          ${this.testingPark ? `<button class="btn primary" id="res-publish">${ICON.edit} Publish park</button>` : this.init.hub && this.platform.openPark ? `<button class="btn primary" id="res-parks">${ICON.map} Play a ranked park</button>` : canSubmit ? `<button class="btn primary" id="res-submit">${this.platform.kind === 'reddit' ? 'Submit official ride' : this.init.daily === false ? 'Save my score' : 'Save as today’s ride'}</button>` : `<button class="btn primary" id="res-board">${ICON.trophy} Leaderboard</button>`}
         </div>
       </div>`, 'results-ov');
     this.countUp(ov.querySelector('#count')!, res.score);
@@ -1678,7 +1682,13 @@ export class App {
           ${this.platform.challenge ? `<button class="btn soft" id="sub-dare">Challenge others</button>` : ''}
         </div>
         ${this.testingPark ? '' : `<button class="done-link" id="sub-make">Build your own park →</button>`}
+        <p class="done-next" id="done-next">${this.untilNext()}</p>
       </div>`, 'results-ov');
+    const nextEl = ov.querySelector<HTMLElement>('#done-next')!;
+    const clock = window.setInterval(() => {
+      if (!ov.contains(nextEl) || ov.hidden) window.clearInterval(clock);
+      else nextEl.textContent = this.untilNext();
+    }, 30_000);
     const tinker = () => {
       this.closeOverlay();
       this.enterBuild();
@@ -1791,7 +1801,7 @@ export class App {
     this.closeOverlay();
     this.replayOf = user;
     this.scene.showHandles(false);
-    this.toast(`Replaying ${user}’s ride.`, 'info', 3000);
+    this.toast(`Replaying ${this.whose(user)} ride.`, 'info', 3000);
     this.runDrawRide(pts, true);
   }
 
@@ -1802,7 +1812,21 @@ export class App {
     this.onDrawChange(false);
     this.setPhase('results');
     void this.showLeaderboard();
-    if (user) this.toast(`That was ${user}’s ride. Your build is untouched.`, 'info', 2600);
+    if (user) this.toast(`That was ${this.whose(user)} ride. Your build is untouched.`, 'info', 2600);
+  }
+
+  /** Time left until the next daily park, for a reason to come back. */
+  private untilNext() {
+    const ms = this.init.nextAt - Date.now();
+    if (ms <= 0) return 'A new park is out';
+    const h = Math.floor(ms / 3_600_000);
+    const m = Math.max(1, Math.floor((ms % 3_600_000) / 60_000));
+    return `New park in ${h ? `${h}h ` : ''}${m}m`;
+  }
+
+  /** “your” for the player’s own ride, “name’s” for anyone else’s. */
+  private whose(user: string) {
+    return user === (this.init.username ?? 'You') ? 'your' : `${user}’s`;
   }
 
   // ---------- Help ----------

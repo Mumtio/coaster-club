@@ -45,6 +45,8 @@ export type InitResponse = {
   hub?: boolean;
   /** A challenge post: who dared and the score to beat. */
   dare?: DareInfo | null;
+  /** False when this is not today's daily puzzle (web: a park picked from the list). */
+  daily?: boolean;
 };
 
 export type DareInfo = { by: string; score: number };
@@ -59,6 +61,8 @@ export type ParksResponse = {
   todayId: string;
   todayPostId: string | null;
   posts: Record<string, { postId: string; players: number }>;
+  /** Web only: the player's own score per park. */
+  mine?: Record<string, number>;
 };
 
 /** Open a park's post (created on first use), or today's daily post. */

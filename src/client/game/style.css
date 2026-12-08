@@ -275,6 +275,7 @@ li.pending { color: var(--muted); }
 .btn.soft:active { transform: translateY(2px); box-shadow: 0 1px 0 #ecdcc4; }
 .btn.soft:disabled { opacity: 0.6; }
 .done-link { margin-top: 14px; border: 0; background: none; padding: 4px; font-size: 14px; font-weight: 750; color: var(--rust-2); text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+.done-next { margin: 8px 0 0; font-size: 12.5px; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
 .card.board h2 { font-size: 22px; margin: 2px 0 12px; }
 .card.board .mini-board { margin: 0; max-height: min(52vh, 460px); overflow: auto; scrollbar-width: thin; scrollbar-color: #e3d4bd transparent; }
 .board-foot { margin: 10px 2px 0; font-size: 12.5px; color: var(--muted); min-height: 1em; }
@@ -313,6 +314,26 @@ li.pending { color: var(--muted); }
   .hp-sec { margin: 22px 0 10px; }
   .hp-btns { margin-top: 20px; }
   .hp-btns .btn { flex: 1; min-width: 0; }
+}
+
+/* Phone intro: the three riders stay side by side, so nothing needs a scroll. */
+@media (max-width: 560px) {
+  .intro .rcards { gap: 6px; }
+  .intro .rcard { padding: 10px 6px 8px; border-radius: 14px; }
+  .intro .rcard-head { flex-direction: column; text-align: center; gap: 4px; }
+  .intro .rcard-head svg { width: 38px; height: 38px; }
+  .intro .rcard-head b { font-size: 14px; }
+  .intro .rcard-head span { font-size: 11px; }
+  .intro .rwishes { margin-top: 6px; gap: 3px; }
+  .intro .rwishes li { align-items: flex-start; gap: 4px; padding: 2px; font-size: 11.5px; line-height: 1.25; }
+  .intro .rwishes .pts { flex: none; min-width: 24px; padding: 1px 4px; font-size: 10.5px; }
+}
+@media (max-width: 420px) {
+  .intro .intro-title { flex-wrap: nowrap; gap: 10px; }
+  .intro .intro-title h1 { font-size: 28px; }
+  .intro .intro-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .intro .intro-btns .btn { min-height: 42px; padding: 0 10px; font-size: 14px; white-space: nowrap; gap: 4px; }
+  .intro .intro-btns .btn.primary { grid-column: 1 / -1; }
 }
 
 /* Demo: a glowing finger plays every tool */
@@ -372,6 +393,7 @@ li.pending { color: var(--muted); }
   .test { padding: 0 14px; }
   .hint { bottom: 152px; font-size: 13px; border-radius: 14px; }
   .rcards { grid-template-columns: 1fr; }
+  .intro .rcards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .rcard { padding: 10px; }
   .rcard .quote { display: none; }
   .rcard .rwishes { grid-template-columns: 1fr; }

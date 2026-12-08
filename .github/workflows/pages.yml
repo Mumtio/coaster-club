@@ -1,9 +1,9 @@
-# Publishes the standalone web release of Coaster Club to GitHub Pages.
+# Publishes the web release of Coaster Club: Draw (this branch) to GitHub Pages.
 name: Deploy web release
 
 on:
   push:
-    branches: [main]
+    branches: [draw]
   workflow_dispatch:
 
 permissions:
