@@ -11,7 +11,6 @@ import { Audio } from './audio';
 import { ICON, pieceIcon } from './icons';
 import { portraitSVG } from './portrait';
 import { ParkEditor } from './editor';
-import { glyphURL } from './hazards';
 import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
 import { moodFor, type Mood } from './reactions';
 import { GameScene, detectQuality } from './scene';
@@ -217,7 +216,7 @@ export class App {
         </footer>
         <div class="ride-hud" id="ridehud" hidden>
           <div class="speedo"><span class="speedo-label">Speed</span><span class="pips" id="pips"></span><span class="speedo-piece" id="ride-piece"></span></div>
-          <div class="tele" id="ride-tel" aria-live="off"><span><b id="tel-v">0</b> km/h</span><span title="Vertical G (front car)">↕ <b id="tel-g">1.0</b>G</span><span title="Sideways G">↔ <b id="tel-s">0.0</b>G</span><span class="air" id="tel-air">Airtime</span><span class="orbs" id="tel-orbs"></span></div>
+          <div class="tele" id="ride-tel" aria-live="off"><span class="orbs" id="tel-orbs"></span></div>
           <div class="ride-btns">
             <button class="chip" id="btn-camera">${ICON.eye}<span>Park view</span></button>
             <button class="chip" id="btn-rate" aria-label="Ride speed">${ICON.play}<span>1×</span></button>
@@ -229,7 +228,7 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'guide', 'g-text', 'g-skip', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'counts', 'tools', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'guide', 'g-text', 'g-skip', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'counts', 'tools', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
       this.els[id] = q(id);
     const parks = this.root.querySelector<HTMLElement>('#btn-parks');
     if (parks) this.els['btn-parks'] = parks;
@@ -247,13 +246,13 @@ export class App {
 
   // ---------- First-game guide ----------
   private guideActive() {
-    return this.guideStep >= 0 && this.phase === 'build' && !this.official && !this.testingPark && !!this.els.guide;
+    return this.guideStep >= 0 && this.phase === 'build' && !this.official && !this.testingPark && !this.demoOn && !!this.els.guide;
   }
 
   /** Advance past every step already done, then show the current one. */
   private updateGuide() {
     if (!this.els.guide) return;
-    if (this.guideStep >= 0 && this.phase === 'build') {
+    if (this.guideStep >= 0 && this.phase === 'build' && !this.demoOn) {
       const done = [
         () => this.pts.length >= 2 || this.closed,
         () => this.closed || this.orbsOn.some(Boolean) || !(this.ch.orbs ?? []).length,
@@ -609,7 +608,7 @@ export class App {
     on('btn-board', () => void this.showLeaderboard());
 
     window.addEventListener('keydown', (e) => {
-      if (this.phase !== 'build' || (e.target instanceof HTMLElement && e.target.closest('input,textarea'))) return;
+      if (this.phase !== 'build' || this.demoOn || (e.target instanceof HTMLElement && e.target.closest('input,textarea'))) return;
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === 'z') {
         e.preventDefault();
@@ -942,7 +941,7 @@ export class App {
       this.scene.setOrbsHit(this.orbsOn);
       this.refreshHandles();
     }
-    if (save && this.ch.id !== 'custom-draft' && this.ch.id !== 'custom-edit' && this.pts.length) this.platform.saveDraft(this.ch.id, encodeDraw(this.pts));
+    if (save && !this.demoOn && this.ch.id !== 'custom-draft' && this.ch.id !== 'custom-edit' && this.pts.length) this.platform.saveDraft(this.ch.id, encodeDraw(this.pts));
     this.renderCoins();
     this.renderPalette();
     this.renderRiders();
@@ -1339,6 +1338,12 @@ export class App {
   private runDrawRide(pts: DrawPoint[], replay: boolean, slowAt?: number) {
     this.setPhase(replay ? 'replay' : 'ride');
     const finish = () => {
+      if (this.demoEnd) {
+        const done = this.demoEnd;
+        this.demoEnd = null;
+        done();
+        return;
+      }
       if (replay) {
         this.endReplay();
         return;
@@ -1443,13 +1448,6 @@ export class App {
   private updateTele() {
     const t = this.scene.telemetry;
     if (!t) return;
-    const front = t.g[0];
-    this.els['tel-v']!.textContent = String(Math.round(t.v * 3.6));
-    if (front) {
-      this.els['tel-g']!.textContent = front.up.toFixed(1);
-      this.els['tel-s']!.textContent = Math.abs(front.side).toFixed(1);
-    }
-    this.els['tel-air']!.classList.toggle('on', t.phase === 'track' && t.g.some((g) => g.up < 0));
     this.renderPips(Math.min(5, Math.max(1, Math.round(t.v / 5))), this.els['ride-piece']!.textContent ?? '');
   }
 
@@ -1536,7 +1534,7 @@ export class App {
         <div class="score-row">
           <div class="big-score" aria-label="Score ${res.score} out of 100"><span id="count">0</span><small>/100</small></div>
           <div class="score-meta">
-            <div>${ICON.coin} <b>${st.cost}</b> · ${st.topKmh} km/h · ${st.airtime}s air · ${st.peakG} G</div>
+            <div>${ICON.coin} <b>${st.cost}</b></div>
           </div>
         </div>
         <div class="rcards">${ch.riders.map((r, i) => this.riderCard(r, moodFor(res.riders[i]!.score), res.riders[i], true, i)).join('')}</div>
@@ -1811,27 +1809,34 @@ export class App {
   private showHelp() {
     if (this.phase === 'ride' || this.phase === 'replay') return;
     const prev = this.phase;
-    const RULE: Partial<Record<HazardKind, string>> = { rockfall: 'Pass fast: 47+ km/h', gust: 'Keep the track on the ground', worn: 'Pass slowly: under 38 km/h', chasm: 'Raise the track over it' };
-    const drawSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><rect x="44" y="58" width="32" height="14" rx="3" fill="#1d3a33"/><path d="M76 65 C 100 65 110 40 92 26 S 40 10 24 30 S 30 64 44 65" fill="none" stroke="#c4562f" stroke-width="5" stroke-linecap="round"/><circle cx="76" cy="65" r="5" fill="#9fd3ff"/></svg>`;
-    const liftSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><path d="M10 62 C 40 62 46 20 64 20 S 90 60 110 60" fill="none" stroke="#c4562f" stroke-width="5" stroke-linecap="round"/><circle cx="64" cy="20" r="7" fill="#fff" stroke="#1d3a33" stroke-width="2"/><path d="M64 4 l-5 6 h10z M64 36 l-5 -6 h10z" fill="#1d3a33"/></svg>`;
-    const orbSvg = `<svg viewBox="0 0 120 80" aria-hidden="true"><circle cx="60" cy="34" r="16" fill="none" stroke="#e0a91e" stroke-width="4"/><circle cx="60" cy="34" r="7" fill="#ffd866"/><path d="M8 60 C 40 60 44 34 60 34 S 84 60 112 60" fill="none" stroke="#c4562f" stroke-width="5" stroke-linecap="round"/></svg>`;
+    const pic = (n: string) => `<div class="hp-img"><img src="help/${n}.webp" alt="" width="480" height="300" decoding="async"></div>`;
+    const card = (img: string, title: string, text: string, n = 0) =>
+      `<figure class="hp-card">${img}${n ? `<i class="hp-n">${n}</i>` : ''}<figcaption><b>${title}</b><span>${text}</span></figcaption></figure>`;
+    const STEPS: [string, string, string][] = [
+      ['draw', 'Draw', 'Drag from the glowing dot and come back into the station.'],
+      ['height', 'Raise', 'Pick Height, then drag a dot up or down.'],
+      ['orb', 'Hit every orb', 'Run the track through each orb, then press Run.'],
+    ];
+    const RULES: [string, string, string][] = [
+      ['flyoff', 'Too tight, too fast', 'The train flies off.'],
+      ['rollback', 'Higher than the lift', 'The train rolls back.'],
+      ['crash', 'Low over trees or hills', 'The train crashes.'],
+    ];
+    const HZ: Record<HazardKind, string> = { rockfall: 'Pass it fast.', gust: 'Keep the track on the ground.', worn: 'Pass it slowly.', chasm: 'Raise the track over it.' };
+    const canDemo = (prev === 'intro' || prev === 'build' || prev === 'results') && !this.testingPark;
     const ov = this.overlay(`
       <div class="card help">
         <div class="kicker">How to play</div>
         <h2>Draw a coaster. Hit every orb.</h2>
-        <div class="hp-steps">
-          <div class="hp-step"><div class="hp-vis">${drawSvg}</div><i>1</i><p><b>Draw.</b> Drag from the glowing dot, back into the station.</p></div>
-          <div class="hp-step"><div class="hp-vis">${liftSvg}</div><i>2</i><p><b>Raise.</b> Tap a dot, drag up or down.</p></div>
-          <div class="hp-step"><div class="hp-vis">${orbSvg}</div><i>3</i><p><b>Pass every orb.</b> Then Run.</p></div>
+        <div class="hp-grid hp-3">${STEPS.map(([k, t, d], i) => card(pic(k), t, d, i + 1)).join('')}</div>
+        <h3 class="hp-sec">Real physics <span>Break a rule and the train crashes</span></h3>
+        <div class="hp-grid hp-3">${RULES.map(([k, t, d]) => card(pic(k), t, d)).join('')}</div>
+        <h3 class="hp-sec">Hazards</h3>
+        <div class="hp-grid hp-4">${(Object.keys(HAZARDS) as HazardKind[]).map((k) => card(pic(k), HAZARDS[k].name, HZ[k])).join('')}</div>
+        <div class="hp-btns">
+          ${canDemo ? `<button class="btn ghost" id="help-demo">${ICON.play} Play demo</button>` : ''}
+          <button class="btn primary" id="help-close" data-x="keep">Got it</button>
         </div>
-        <div class="hp-sec">Real physics <span>Break a rule and the train crashes</span></div>
-        <div class="hp-hazards">
-          <div class="hp-hz"><div><b>Too tight, too fast</b><span>The train flies off</span></div></div>
-          <div class="hp-hz"><div><b>Higher than the lift</b><span>It rolls back</span></div></div>
-          <div class="hp-hz"><div><b>Low over rocks, trees, hills</b><span>It crashes</span></div></div>
-          ${(Object.keys(HAZARDS) as HazardKind[]).map((k) => `<div class="hp-hz"><img src="${glyphURL(k)}" alt="" width="36" height="36"><div><b>${HAZARDS[k].name}</b><span>${RULE[k] ?? HAZARDS[k].short}</span></div></div>`).join('')}
-        </div>
-        <div class="result-btns"><button class="btn primary" id="help-close" data-x>Got it</button></div>
       </div>`, 'results-ov');
     ov.querySelector('#help-close')?.addEventListener('click', () => {
       this.closeOverlay();
@@ -1839,5 +1844,268 @@ export class App {
       else if (prev === 'results' && this.lastRes?.ok) this.showResults(this.lastRes);
       else this.enterBuild();
     });
+    ov.querySelector('#help-demo')?.addEventListener('click', () => void this.playDemo(prev));
+  }
+
+  // ---------- Demo: a glowing finger plays every tool on another park ----------
+  private demoOn = false;
+  private demoEnd: (() => void) | null = null;
+
+  private async playDemo(prev: Phase) {
+    if (this.demoOn) return;
+    // Another park than today's, so the demo never shows today's answer.
+    const pref = ['hilltop-picnic', 'willow-bend', 'river-run', 'bridge-festival'];
+    const park = pref.map((id) => CHALLENGES.find((c) => c.id === id)).find((c) => c && c.id !== this.dayCh.id && c.drawWitness);
+    const W = park?.drawWitness ? decodeDraw(park.drawWitness) : null;
+    if (!park || !W || W.length < 4) return;
+    const saved = { ch: this.ch, pts: this.pts, loose: this.loose, undo: this.undoStack, redo: this.redoStack, tool: this.tool };
+    this.demoOn = true;
+    this.closeOverlay();
+    const app = this.root.querySelector<HTMLElement>('.app')!;
+    app.classList.add('demo-on');
+    const layer = h(
+      'div',
+      { class: 'demo' },
+      `<div class="demo-cap" role="status" aria-live="polite"><b class="demo-n"></b><span class="demo-t"></span><button class="demo-x" type="button">${ICON.close}<span>Exit</span></button></div><i class="demo-finger"></i>`,
+    );
+    app.appendChild(layer);
+    const STEPS = 7;
+    const capN = layer.querySelector<HTMLElement>('.demo-n')!;
+    const capT = layer.querySelector<HTMLElement>('.demo-t')!;
+    const cap = (n: number, t: string) => {
+      capN.textContent = `${n}/${STEPS}`;
+      capT.innerHTML = t;
+    };
+    const finger = layer.querySelector<HTMLElement>('.demo-finger')!;
+    let fx = app.clientWidth / 2;
+    let fy = app.clientHeight * 0.6;
+    const place = () => {
+      finger.style.left = `${fx}px`;
+      finger.style.top = `${fy}px`;
+    };
+    place();
+    layer.querySelector('.demo-x')!.addEventListener('click', () => {
+      this.demoOn = false;
+      const f = this.demoEnd;
+      this.demoEnd = null;
+      f?.();
+    });
+    const alive = () => {
+      if (!this.demoOn) throw new Error('demo stopped');
+    };
+    const wait = (ms: number) => new Promise<void>((res) => setTimeout(res, ms)).then(alive);
+    const frame = () => new Promise<void>((res) => requestAnimationFrame(() => res()));
+    /** Client position of a track point. */
+    const scr = (p: DrawPoint) => {
+      const s = this.scene.drawToScreen(p);
+      const st = this.els.stage!.getBoundingClientRect();
+      return { x: s.x + st.left, y: s.y + st.top };
+    };
+    /** Glide the finger to a client position; `each` sees every client position on the way. */
+    const move = async (to: { x: number; y: number }, ms: number, each?: (cx: number, cy: number) => void) => {
+      const r = app.getBoundingClientRect();
+      const x0 = fx;
+      const y0 = fy;
+      const x1 = to.x - r.left;
+      const y1 = to.y - r.top;
+      const t0 = performance.now();
+      for (;;) {
+        alive();
+        const u = Math.min(1, (performance.now() - t0) / Math.max(1, ms));
+        const e = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+        fx = x0 + (x1 - x0) * e;
+        fy = y0 + (y1 - y0) * e;
+        place();
+        each?.(fx + r.left, fy + r.top);
+        if (u >= 1) break;
+        await frame();
+      }
+    };
+    const press = (on: boolean) => finger.classList.toggle('down', on);
+    const tap = async () => {
+      press(true);
+      await wait(170);
+      press(false);
+    };
+    const pick = async (t: Tool) => {
+      const b = this.els.tools!.querySelector<HTMLElement>(`[data-tool="${t}"]`)!.getBoundingClientRect();
+      await move({ x: b.left + b.width / 2, y: b.top + b.height / 2 }, 650);
+      await tap();
+      this.setTool(t);
+      this.audio.click(1.5);
+      await wait(300);
+    };
+    const body = W.slice(0, -1);
+    const entry = stationEntry(park);
+    try {
+      this.setPhase('build');
+      this.swapChallenge(park, []);
+      this.scene.stopRide();
+      this.scene.setBuildMode(true);
+      this.scene.showHandles(true);
+      this.scene.resetView(true);
+      cap(1, 'Watch the glowing finger. It shows every tool.');
+      await wait(1400);
+
+      // 1. Draw
+      cap(1, '<b>Draw</b>: drag from the glowing dot, around the park, back into the station.');
+      await pick('draw');
+      await move(scr(stationExit(park)), 700);
+      press(true);
+      for (const p of body) {
+        const g = { x: p.x, z: p.z, h: 0 };
+        await move(scr(g), 480);
+        this.pts.push(g);
+        this.audio.click(1.4);
+        this.onDrawChange();
+      }
+      await move(scr(entry), 520);
+      this.pts.push({ ...entry });
+      this.audio.chime();
+      this.onDrawChange();
+      press(false);
+      await wait(900);
+
+      // 2. Height
+      cap(2, '<b>Height</b>: drag a dot up or down. Lift the track into the orbs.');
+      await pick('lift');
+      const order = body.map((_, i) => i).filter((i) => W[i]!.h > 0).sort((a, b) => W[b]!.h - W[a]!.h);
+      for (const [j, i] of order.entries()) {
+        await move(scr(this.pts[i]!), j ? 380 : 650);
+        press(true);
+        this.sel = i;
+        const steps = Math.round(W[i]!.h / 0.25);
+        for (let k = 1; k <= steps; k++) {
+          this.pts[i] = { ...this.pts[i]!, h: k * 0.25 };
+          this.onDrawChange();
+          this.audio.click(1 + k * 0.04);
+          await move(scr(this.pts[i]!), j ? 60 : 120);
+        }
+        press(false);
+        await wait(120);
+      }
+      this.sel = -1;
+      this.onDrawChange();
+      await wait(800);
+
+      // 3. Tilt
+      cap(3, '<b>Tilt</b>: drag a dot sideways to lean the track into a turn. Tap it again for auto.');
+      await pick('tilt');
+      const ti = Math.min(body.length - 1, Math.max(1, Math.floor(body.length / 2)));
+      const tp = scr(this.pts[ti]!);
+      await move(tp, 650);
+      press(true);
+      this.sel = ti;
+      for (const b of [15, 30, 45]) {
+        this.pts[ti] = { ...this.pts[ti]!, b };
+        this.onDrawChange();
+        this.audio.click(1.2);
+        await move({ x: tp.x + b * 1.3, y: tp.y }, 320);
+      }
+      press(false);
+      await wait(800);
+      await move(tp, 380);
+      await tap();
+      const flat = { ...this.pts[ti]! };
+      delete flat.b;
+      this.pts[ti] = flat;
+      this.sel = -1;
+      this.onDrawChange();
+      await wait(800);
+
+      // 4. Erase
+      const shaped = this.pts.map((p) => ({ ...p }));
+      cap(4, '<b>Erase</b>: tap the track to cut out one block.');
+      await pick('erase');
+      const ep = scr(this.pts[ti]!);
+      await move(ep, 650);
+      press(true);
+      this.eraseAt(ep.x, ep.y);
+      await wait(220);
+      press(false);
+      await wait(1100);
+
+      // 5. Join it again
+      const target = this.loose[0]?.[0];
+      if (target) {
+        cap(5, 'Then <b>draw</b> from the cut end into the <b>green dot</b>. The track joins up.');
+        await pick('draw');
+        await move(scr(this.endPoint()), 650);
+        press(true);
+        let joined = false;
+        await move(scr(target), 1100, (cx, cy) => {
+          if (!joined && this.extendDraw(cx, cy)) joined = true;
+        });
+        press(false);
+        await wait(800);
+      }
+      this.pts = shaped;
+      this.loose = [];
+      this.onDrawChange();
+      await wait(400);
+
+      // 6. Move the map
+      cap(6, '<b>Move</b>: drag to slide the map. Pinch or scroll to zoom.');
+      await pick('move');
+      const st = this.els.stage!.getBoundingClientRect();
+      const c0 = { x: st.left + st.width * 0.5, y: st.top + st.height * 0.45 };
+      await move(c0, 550);
+      press(true);
+      let fx0 = c0.x;
+      let fy0 = c0.y;
+      const pan = (cx: number, cy: number) => {
+        const a = this.scene.pickDraw(fx0, fy0, 0);
+        const b = this.scene.pickDraw(cx, cy, 0);
+        fx0 = cx;
+        fy0 = cy;
+        if (!a || !b) return;
+        const wa = toWorld(this.ch, { x: a.x, z: a.z, h: 0 });
+        const wb = toWorld(this.ch, { x: b.x, z: b.z, h: 0 });
+        const off = new THREE.Vector3(wa.x - wb.x, 0, wa.z - wb.z);
+        this.scene.ortho.position.add(off);
+        this.scene.controls.target.add(off);
+        this.scene.controls.update();
+      };
+      await move({ x: c0.x - Math.min(120, st.width * 0.25), y: c0.y + 50 }, 1000, pan);
+      await move({ x: c0.x + 40, y: c0.y - 20 }, 900, pan);
+      press(false);
+      await wait(500);
+      this.scene.resetView();
+      await wait(900);
+
+      // 7. Run
+      cap(7, '<b>Run</b>: real physics rides your track. Hit every orb and keep the riders happy.');
+      const rb = this.els['btn-test']!.getBoundingClientRect();
+      await move({ x: rb.left + rb.width / 2, y: rb.top + rb.height / 2 }, 700);
+      await tap();
+      finger.hidden = true;
+      await new Promise<void>((res) => {
+        this.demoEnd = res;
+        this.runDrawRide(this.pts, false);
+      });
+      alive();
+      this.scene.stopRide();
+      cap(7, '<b>Your turn!</b> Draw today’s ride.');
+      await wait(1600);
+    } catch {
+      /* Exit pressed: fall through and restore. */
+    } finally {
+      this.demoOn = false;
+      this.demoEnd = null;
+      layer.remove();
+      app.classList.remove('demo-on');
+      this.scene.stopRide();
+      this.setPhase('build');
+      this.swapChallenge(saved.ch, saved.pts);
+      this.loose = saved.loose;
+      this.undoStack = saved.undo;
+      this.redoStack = saved.redo;
+      this.setTool(saved.tool);
+      this.scene.resetView(true);
+      if (prev === 'intro') {
+        this.onDrawChange(false);
+        this.showIntro();
+      } else this.enterBuild();
+    }
   }
 }
