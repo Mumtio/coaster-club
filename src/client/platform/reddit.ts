@@ -1,9 +1,10 @@
 // Reddit host: Devvit Web. Identity, ranking and persistence live on the server.
-import { canRunAsUser, navigateTo, showShareSheet, getShareData, context } from '@devvit/web/client';
+import { canRunAsUser, navigateTo, context } from '@devvit/web/client';
 import type {
   InitResponse,
   LeaderboardResponse,
   OpenResponse,
+  DareResponse,
   ParksResponse,
   ShareResponse,
   SubmitResponse,
@@ -106,16 +107,14 @@ export function createRedditPlatform(): Platform {
       const out = await openPost({ challengeId });
       navigateTo(out);
     },
-    async challenge(title, text, data) {
-      await showShareSheet({ title, text, data: data || undefined });
-      return '';
+    async challenge(challengeId) {
+      const res = await fetch('/api/dare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challengeId }) });
+      const out = (await res.json().catch(() => ({ ok: false, message: `Request failed (${res.status})` }))) as DareResponse;
+      if (!out.ok) throw new Error(out.message);
+      return out.url ? { message: out.message, url: out.url } : { message: out.message };
     },
-    shareData() {
-      try {
-        return getShareData();
-      } catch {
-        return undefined;
-      }
+    openUrl(url) {
+      navigateTo(url);
     },
     openCommunity() {
       if (context.subredditName) navigateTo(`https://www.reddit.com/r/${context.subredditName}`);

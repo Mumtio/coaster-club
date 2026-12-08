@@ -43,7 +43,14 @@ export type InitResponse = {
   community: string | null;
   /** The pinned start-here post: practice and park-making only, never ranked. */
   hub?: boolean;
+  /** A challenge post: who dared and the score to beat. */
+  dare?: DareInfo | null;
 };
+
+export type DareInfo = { by: string; score: number };
+
+/** "Challenge others": a new post on the subreddit running the same park, the dare on top. */
+export type DareResponse = { ok: boolean; message: string; url?: string };
 
 /** Which parks already have their own post, and how many have played each. */
 export type ParksResponse = {

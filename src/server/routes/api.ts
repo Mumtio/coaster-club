@@ -7,6 +7,7 @@ import type {
   LeaderEntry,
   LeaderboardResponse,
   OfficialResult,
+  DareResponse,
   OpenRequest,
   OpenResponse,
   ParksResponse,
@@ -30,6 +31,7 @@ const keys = {
   draft: (post: string, user: string) => `draft:${post}:${user}`,
   streak: (user: string) => `streak:${user}`,
   shared: (post: string, user: string) => `shared:${post}:${user}`,
+  dare: (post: string, user: string) => `dare:${post}:${user}`,
 };
 
 /**
@@ -130,6 +132,7 @@ api.get('/init', async (c) => {
       nextAt,
       community: context.subredditName ? `r/${context.subredditName}` : null,
       hub: postId ? (await redis.hGet(`post:${postId}`, 'hub')) === '1' : false,
+      dare: postId ? await readDare(postId) : null,
     });
   } catch (error) {
     console.error('init failed', error);
@@ -287,6 +290,63 @@ api.post('/share', async (c) => {
     console.error('share failed', error);
     await redis.del(keys.shared(postId, user));
     return c.json<ShareResponse>({ ok: false, message: 'Could not post the comment right now.' }, 500);
+  }
+});
+
+async function readDare(postId: string) {
+  const [by, score] = await Promise.all([redis.hGet(`post:${postId}`, 'dareBy'), redis.hGet(`post:${postId}`, 'dareScore')]);
+  return by && score ? { by, score: Number(score) } : null;
+}
+
+/**
+ * Challenge others: a new post on the subreddit with the same park, where anyone can play
+ * to beat the player's official score. The challenger's ride is seeded on its leaderboard.
+ * One dare per player per park, and one every 10 minutes, keeps the feed tidy.
+ */
+api.post('/dare', async (c) => {
+  const postId = context.postId;
+  const user = await currentUser();
+  if (!postId || !user) return c.json<DareResponse>({ ok: false, message: 'Log in to challenge others.' }, 401);
+  const r = await readResult(postId, user);
+  if (!r) return c.json<DareResponse>({ ok: false, message: 'Submit an official ride first.' }, 400);
+  const mine = keys.dare(postId, user);
+  const existing = await redis.get(mine);
+  if (existing && existing !== 'pending') return c.json<DareResponse>({ ok: true, message: 'Your challenge is already posted.', url: existing });
+  if (!(await redis.set(mine, 'pending', { nx: true, expiration: new Date(Date.now() + 120_000) }))) {
+    return c.json<DareResponse>({ ok: false, message: 'Posting your challenge…' }, 429);
+  }
+  const gate = await redis.set(`daregate:${user}`, '1', { nx: true, expiration: new Date(Date.now() + 10 * 60_000) });
+  if (!gate) {
+    await redis.del(mine);
+    return c.json<DareResponse>({ ok: false, message: 'You just posted a challenge. Try again in a few minutes.' }, 429);
+  }
+  try {
+    const src = await redis.hGetAll(`post:${postId}`);
+    const info = await postInfo(postId);
+    const ch = info.challenge;
+    const now = Date.now();
+    const date = utcDateString(now);
+    const post = await reddit.submitCustomPost({
+      subredditName: context.subredditName,
+      title: `u/${user} dares you: beat ${r.score}/100 on ${challengeLabel(ch)}`,
+      entry: 'default',
+      postData: src.park ? { park: src.park, date } : { challengeId: ch.id, date },
+      textFallback: { text: `u/${user} scored ${r.score}/100 on Coaster Club: ${challengeLabel(ch)}. Open on new Reddit or the app to beat it.` },
+    });
+    const hash: Record<string, string> = { challengeId: ch.id, date, created: String(now), dareBy: user, dareScore: String(r.score) };
+    if (src.park) hash.park = src.park;
+    await redis.hSet(`post:${post.id}`, hash);
+    // The score to beat sits on the new post's leaderboard from the start.
+    await redis.set(keys.result(post.id, user), JSON.stringify({ ...r, rank: null, players: 0 }));
+    await redis.zAdd(keys.rank(post.id), { member: user, score: rankValue(r.score, r.minRider, r.cost, 0) });
+    const url = `https://www.reddit.com${post.permalink}`;
+    await redis.set(mine, url);
+    return c.json<DareResponse>({ ok: true, message: 'Challenge posted! Anyone can play it to beat you.', url });
+  } catch (error) {
+    console.error('dare post failed', error);
+    await redis.del(mine);
+    await redis.del(`daregate:${user}`);
+    return c.json<DareResponse>({ ok: false, message: 'Could not post the challenge right now.' }, 500);
   }
 });
 

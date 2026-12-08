@@ -17,10 +17,10 @@ export type Platform = {
   parks?(): Promise<ParksResponse>;
   /** Optional: go to a park's own post (today's park opens the daily post). */
   openPark?(challengeId: string): Promise<void>;
-  /** Optional: send a dare through the host's share sheet; `data` rides along with the link. */
-  challenge?(title: string, text: string, data: string): Promise<string>;
-  /** Optional: data attached to the shared link this page was opened from. */
-  shareData?(): string | undefined;
+  /** Optional: challenge others to beat the official score (Reddit posts a challenge; web copies a message). */
+  challenge?(challengeId: string, text: string): Promise<{ message: string; url?: string }>;
+  /** Optional: go to a link (a post). */
+  openUrl?(url: string): void;
   /** Label for the share button. */
   shareLabel: string;
 };

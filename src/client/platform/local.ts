@@ -111,18 +111,17 @@ export function createLocalPlatform(): Platform {
         return text;
       }
     },
-    async challenge(title, text) {
+    async challenge(_challengeId, text) {
       const url = location.origin + location.pathname;
-      const msg = `${title}. ${text} ${url}`;
       if (navigator.share) {
-        await navigator.share({ title, text, url });
-        return '';
+        await navigator.share({ text, url });
+        return { message: '' };
       }
       try {
-        await navigator.clipboard.writeText(msg);
-        return 'Challenge copied. Send it to a friend.';
+        await navigator.clipboard.writeText(`${text} ${url}`);
+        return { message: 'Challenge copied. Send it to a friend.' };
       } catch {
-        return msg;
+        return { message: `${text} ${url}` };
       }
     },
   };

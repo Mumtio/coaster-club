@@ -1,6 +1,6 @@
 // Game controller: state machine (intro → build → ride → results) and all UI.
 import * as THREE from 'three';
-import type { InitResponse, LeaderEntry, LeaderboardResponse, OfficialResult } from '../../shared/api';
+import type { DareInfo, InitResponse, LeaderEntry, LeaderboardResponse, OfficialResult } from '../../shared/api';
 import { DRAW_CHALLENGES as CHALLENGES, challengeLabel } from '../../shared/core/challenges';
 import { HAZARDS, type HazardKind } from '../../shared/core/engine';
 import type { Challenge, Rider, RiderResult, WishResult } from '../../shared/core/types';
@@ -16,7 +16,6 @@ import { blankPark, decodePark, encodePark } from '../../shared/core/custom';
 import { moodFor, type Mood } from './reactions';
 import { GameScene, detectQuality } from './scene';
 import { LS_INTENT } from '../intent';
-import { encodeDare, parseDare, type Dare } from '../dare';
 import type { RideEvent } from '../../shared/core/physics';
 
 type Phase = 'intro' | 'build' | 'ride' | 'results' | 'replay' | 'editor';
@@ -27,6 +26,9 @@ type Snap = { pts: DrawPoint[]; loose: DrawPoint[][] };
 const LS_SEEN = 'coasterclub:v1:seen';
 const LS_RIDERS = 'coasterclub:v1:riders-open';
 const LS_RATE = 'coasterclub:v1:ride-rate';
+const LS_GUIDE = 'coasterclub:v1:guide-done';
+/** First-game guide: one glowing step at a time. */
+const GUIDE_TIPS = ['Drag from the glowing dot', 'Draw through the orb', 'Back into the station', 'Press Run'];
 const lsGet = (k: string) => {
   try {
     return localStorage.getItem(k);
@@ -96,10 +98,14 @@ export class App {
   private lastRes: DrawResult | null = null;
   private bubbles: { el: HTMLElement; car: number; until: number }[] = [];
   private replayOf: string | null = null;
+  /** First-game guide step (index into GUIDE_TIPS), -1 when finished or skipped. */
+  private guideStep = lsGet(LS_GUIDE) ? -1 : 0;
+  /** True while a finger or mouse is drawing. */
+  private stroking = false;
   /** Last known leaderboard: shown at once, refreshed in the background. */
   private board: LeaderboardResponse | null = null;
-  /** A friend's dare from the shared link this post was opened with. */
-  private dare: Dare | null = null;
+  /** On a challenge post: who dared, and the score to beat. */
+  private dare: DareInfo | null = null;
   private els: Record<string, HTMLElement> = {};
 
   constructor(private platform: Platform, mount: HTMLElement) {
@@ -119,12 +125,13 @@ export class App {
     this.dayCh = this.ch;
     this.official = this.init.official;
     this.board = { type: 'leaderboard', entries: this.init.leaderboard, me: null, players: this.init.players };
-    const dare = parseDare(this.platform.shareData?.(), this.ch.id);
+    const dare = this.init.dare ?? null;
     this.dare = dare && dare.by !== this.init.username ? dare : null;
     this.buildDOM();
     this.scene = new GameScene(this.els.stage!, this.ch, detectQuality());
     this.scene.onFrame = () => {
       this.positionBubbles();
+      this.positionGuide();
       if (this.phase === 'ride' || this.phase === 'replay') this.updateTele();
     };
     const initial = this.official?.route ?? this.init.draft;
@@ -182,6 +189,10 @@ export class App {
         </header>
         <aside class="riders" id="riders" aria-label="Passengers"></aside>
         <div class="hint" id="hint" role="status" aria-live="polite"></div>
+        <div class="guide" id="guide" hidden>
+          <i class="g-ring"></i><i class="g-dot t3"></i><i class="g-dot t2"></i><i class="g-dot t1"></i><i class="g-dot"></i>
+          <div class="g-tip" role="status" aria-live="polite"><span id="g-text"></span><button id="g-skip" aria-label="Hide tips">${ICON.close}</button></div>
+        </div>
         <div class="editor-host" id="editor" hidden></div>
         <footer class="toolbar" id="toolbar">
           <div class="palette draw-info" id="palette">
@@ -218,7 +229,7 @@ export class App {
         <div class="overlay" id="overlay" hidden></div>
       </div>`;
     const q = (id: string) => this.root.querySelector<HTMLElement>(`#${id}`)!;
-    for (const id of ['stage', 'coins', 'riders', 'hint', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'counts', 'tools', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
+    for (const id of ['stage', 'coins', 'riders', 'hint', 'guide', 'g-text', 'g-skip', 'toolbar', 'palette', 'ridehud', 'pips', 'ride-piece', 'tel-v', 'tel-g', 'tel-s', 'tel-air', 'bubbles', 'toast', 'overlay', 'tel-orbs', 'counts', 'tools', 'btn-undo', 'btn-redo', 'btn-remove', 'btn-view', 'btn-test', 'btn-camera', 'btn-skip', 'btn-rate', 'btn-make', 'btn-board', 'btn-help', 'btn-mute', 'btn-music', 'btn-editpark', 'editor'])
       this.els[id] = q(id);
     const parks = this.root.querySelector<HTMLElement>('#btn-parks');
     if (parks) this.els['btn-parks'] = parks;
@@ -231,6 +242,165 @@ export class App {
     this.audio.setMusicLevel(p === 'ride' || p === 'replay' ? 0.4 : 1);
     this.scene?.setDragPan(p !== 'build' || this.tool === 'move');
     this.layout();
+    this.updateGuide();
+  }
+
+  // ---------- First-game guide ----------
+  private guideActive() {
+    return this.guideStep >= 0 && this.phase === 'build' && !this.official && !this.testingPark && !!this.els.guide;
+  }
+
+  /** Advance past every step already done, then show the current one. */
+  private updateGuide() {
+    if (!this.els.guide) return;
+    if (this.guideStep >= 0 && this.phase === 'build') {
+      const done = [
+        () => this.pts.length >= 2 || this.closed,
+        () => this.closed || this.orbsOn.some(Boolean) || !(this.ch.orbs ?? []).length,
+        () => this.closed,
+      ];
+      let moved = false;
+      while (this.guideStep < done.length && done[this.guideStep]!()) {
+        this.guideStep++;
+        moved = true;
+      }
+      if (moved) this.audio.click(1.8);
+    }
+    const on = this.guideActive();
+    this.els.guide.hidden = !on;
+    this.els.hint!.hidden = on;
+    if (!on) this.setGuideButton(null);
+    this.positionGuide();
+  }
+
+  private endGuide() {
+    this.guideStep = -1;
+    lsSet(LS_GUIDE, '1');
+    this.updateGuide();
+  }
+
+  private guideBtn: HTMLElement | null = null;
+  private setGuideButton(b: HTMLElement | null) {
+    if (b === this.guideBtn) return;
+    this.guideBtn?.classList.remove('guide-pulse');
+    b?.classList.add('guide-pulse');
+    this.guideBtn = b;
+  }
+
+  /**
+   * What the guide points at now: a button to press, or a spot in the park with a light
+   * sliding from `from` to `to`. A track running under (or over) an orb gets a height step.
+   */
+  private guidePlan(): { text: string; btn?: HTMLElement | null; at?: DrawPoint; from?: DrawPoint; to?: DrawPoint; short?: boolean } {
+    const step = this.guideStep;
+    const toolBtn = (t: Tool) => this.els.tools!.querySelector<HTMLElement>(`[data-tool="${t}"]`);
+    if (step >= 3) return { text: GUIDE_TIPS[3]!, btn: this.els['btn-test'] ?? null };
+    const orbs = this.ch.orbs ?? [];
+    if (step === 1 && this.shown) {
+      // The steel passes right under (or over) an orb: change the height of the dot nearest it.
+      let bestOrb = -1;
+      let bd = ORB_R;
+      for (let k = 0; k < orbs.length; k++) {
+        if (this.orbsOn[k]) continue;
+        const w = orbWorld(this.ch, orbs[k]!);
+        for (let i = 10; i < this.shown.pts.length; i++) {
+          const d = Math.hypot(this.shown.pts[i]!.x - w.x, this.shown.pts[i]!.z - w.z);
+          if (d <= bd) {
+            bd = d;
+            bestOrb = k;
+          }
+        }
+      }
+      let best = -1;
+      if (bestOrb >= 0) {
+        let pd = Infinity;
+        this.pts.forEach((p, i) => {
+          const d = Math.hypot(p.x - orbs[bestOrb]!.x, p.z - orbs[bestOrb]!.z);
+          if (d < pd) {
+            pd = d;
+            best = i;
+          }
+        });
+      }
+      if (best >= 0) {
+        const p = this.pts[best]!;
+        const o = orbs[bestOrb]!;
+        if (this.tool !== 'lift') return { text: 'Tap Height', btn: toolBtn('lift') };
+        return { text: p.h < o.h ? 'Drag this dot up' : 'Drag this dot down', at: p, from: p, to: { ...p, h: o.h } };
+      }
+    }
+    if (this.tool !== 'draw') return { text: 'Tap Draw', btn: toolBtn('draw') };
+    const end = this.endPoint();
+    if (step === 2) {
+      const e = stationEntry(this.ch);
+      return { text: GUIDE_TIPS[2]!, at: e, from: end, to: e };
+    }
+    let target: DrawPoint = stationEntry(this.ch);
+    let td = Infinity;
+    orbs.forEach((o, k) => {
+      if (this.orbsOn[k]) return;
+      const d = Math.hypot(o.x - end.x, o.z - end.z);
+      if (d < td) {
+        td = d;
+        target = { x: o.x, z: o.z, h: o.h };
+      }
+    });
+    if (step === 0) return { text: GUIDE_TIPS[0]!, at: end, from: end, to: target, short: true };
+    return { text: GUIDE_TIPS[1]!, at: target, from: end, to: target };
+  }
+
+  /** Keep the glow on its target as the camera moves; a light slides along the way to go. */
+  private positionGuide() {
+    if (!this.guideActive()) return;
+    const el = this.els.guide!;
+    const plan = this.guidePlan();
+    const txt = this.els['g-text']!;
+    if (txt.textContent !== plan.text) txt.textContent = plan.text;
+    this.setGuideButton(plan.btn ?? null);
+    const root = this.root.getBoundingClientRect();
+    const st = this.els.stage!.getBoundingClientRect();
+    const ring = el.querySelector<HTMLElement>('.g-ring')!;
+    const dots = Array.from(el.querySelectorAll<HTMLElement>('.g-dot'));
+    const tip = el.querySelector<HTMLElement>('.g-tip')!;
+    // left/top, not transform: the pulsing `scale` would multiply a translate and drift.
+    const put = (n: HTMLElement, x: number, y: number) => {
+      n.style.left = `${x}px`;
+      n.style.top = `${y}px`;
+    };
+    const toS = (p: DrawPoint) => {
+      const s = this.scene.drawToScreen(p);
+      return { x: s.x + st.left - root.left, y: s.y + st.top - root.top };
+    };
+    if (plan.btn || !plan.at || !plan.from || !plan.to) {
+      // Point at a button: the tip sits just above it.
+      ring.hidden = true;
+      dots.forEach((d) => (d.hidden = true));
+      // Toolbar buttons: the tip floats above the whole toolbar, clear of undo and redo.
+      const b = plan.btn?.getBoundingClientRect();
+      const bar = this.els.toolbar!.getBoundingClientRect();
+      if (b) put(tip, Math.min(root.width - 90, Math.max(90, b.left + b.width / 2 - root.left)), Math.min(b.top, bar.top) - root.top - 50);
+      return;
+    }
+    const at = toS(plan.at);
+    const from = toS(plan.from);
+    let to = toS(plan.to);
+    if (plan.short) {
+      const len = Math.hypot(to.x - from.x, to.y - from.y) || 1;
+      const k = Math.min(1, 150 / len);
+      to = { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k };
+    }
+    ring.hidden = false;
+    put(ring, at.x, at.y);
+    const showDots = !this.stroking && !reducedMotion;
+    const u0 = (performance.now() % 1900) / 1500;
+    dots.forEach((d, i) => {
+      const u = Math.min(1, Math.max(0, u0 - i * 0.05));
+      d.hidden = !showDots || u0 - i * 0.05 < 0;
+      const e = 1 - Math.pow(1 - u, 2);
+      put(d, from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+    });
+    const below = at.y + 40 < root.height - 170;
+    put(tip, Math.min(root.width - 100, Math.max(100, at.x)), below ? at.y + 38 : at.y - 80);
   }
 
   /** Tell the 3D view which screen areas the UI covers. */
@@ -263,6 +433,7 @@ export class App {
     this.els.stage!.dataset.tool = t;
     this.refreshHandles();
     this.updateHint();
+    this.updateGuide();
   }
 
   private bindInput() {
@@ -295,6 +466,7 @@ export class App {
             return;
           }
           g = { ...base, mode: 'draw' };
+          this.stroking = true;
           this.pushUndo();
         } else if (this.tool === 'lift') {
           const hi = this.handleAt(e.clientX, e.clientY);
@@ -360,6 +532,7 @@ export class App {
     });
     const end = (e: PointerEvent) => {
       down.delete(e.pointerId);
+      this.stroking = false;
       if (!g || g.id !== e.pointerId) return;
       const tap = !g.moved && performance.now() - g.t < 600;
       if (g.mode === 'tap' && tap) this.onTap(e.clientX, e.clientY);
@@ -373,6 +546,7 @@ export class App {
           this.audio.click(0.9);
         }
       }
+      if (g.mode === 'draw' && g.moved) this.extendDraw(e.clientX, e.clientY, true);
       if (g.mode === 'draw' || g.mode === 'lift' || g.mode === 'tilt') this.finishStroke();
       if (g.mode === 'erase') {
         if (!g.changed) this.undoStack.pop();
@@ -431,6 +605,7 @@ export class App {
       this.els['btn-mute']!.setAttribute('aria-label', this.audio.muted ? 'Unmute sound' : 'Mute sound');
     });
     on('btn-help', () => this.showHelp());
+    on('g-skip', () => this.endGuide());
     on('btn-board', () => void this.showLeaderboard());
 
     window.addEventListener('keydown', (e) => {
@@ -608,7 +783,7 @@ export class App {
 
 
   /** Grow the stroke toward the pointer, a point every 0.8 cells. True when it closed the circuit. */
-  private extendDraw(cx: number, cy: number): boolean {
+  private extendDraw(cx: number, cy: number, final = false): boolean {
     const last = this.endPoint();
     const p = this.scene.pickDraw(cx, cy, last.h);
     if (!p) return false;
@@ -648,11 +823,12 @@ export class App {
       return true;
     }
     const dist = Math.hypot(p.x - last.x, p.z - last.z);
-    if (dist < 0.8) return false;
-    const n = Math.floor(dist / 0.8);
+    // Lifting the finger keeps a last dot where it lifted, so a stroke ends where it was aimed.
+    if (dist < (final ? 0.35 : 0.8)) return false;
+    const n = Math.max(1, Math.floor(dist / 0.8));
     let added = false;
     for (let k = 1; k <= n && this.pts.length < MAX_POINTS - 1; k++) {
-      const t = (0.8 * k) / dist;
+      const t = final && k === n ? 1 : (0.8 * k) / dist;
       const q = clampPoint(this.ch, { x: last.x + (p.x - last.x) * t, z: last.z + (p.z - last.z) * t, h: last.h });
       const prev = this.endPoint();
       if (q.x === prev.x && q.z === prev.z) continue;
@@ -776,6 +952,7 @@ export class App {
     const r = this.els['btn-redo'] as HTMLButtonElement | undefined;
     if (r) r.disabled = !this.redoStack.length;
     this.els['btn-test']?.classList.toggle('ready', this.closed);
+    this.updateGuide();
   }
 
   // ---------- Reactions to edits ----------
@@ -1154,6 +1331,7 @@ export class App {
       return;
     }
     this.sel = -1;
+    if (this.guideStep >= 0) this.endGuide();
     this.runDrawRide(this.pts, false);
   }
 
@@ -1493,7 +1671,7 @@ export class App {
       <div class="card done">
         <button id="sub-close" data-x hidden>Close</button>
         <div class="dk"><span>${esc(challengeLabel(ch))}</span><i></i></div>
-        <div class="done-head" aria-label="Score ${r.score} out of 100, ${r.cost} coins"><b>${r.score}</b><small>/100</small><span class="sep">·</span><span class="cost">${ICON.coin}${r.cost}</span></div>
+        <div class="done-head" aria-label="Score ${r.score} out of 100, ${r.cost} coins"><span class="sc"><b>${r.score}</b><small>/100</small></span><i class="sep"></i><span class="cost">${ICON.coin}${r.cost}</span></div>
         <div class="done-chips" id="done-chips">${this.doneChips(r, this.board, streak)}</div>
         <div class="mini-board" id="done-board">${this.boardRows(this.board, 3)}</div>
         <button class="btn primary big" id="sub-next">${canNext ? 'Play next park' : 'Keep tinkering'}</button>
@@ -1530,18 +1708,26 @@ export class App {
         b.disabled = false;
       }
     });
-    ov.querySelector('#sub-dare')?.addEventListener('click', async () => {
-      const by = this.init.username;
+    let dareUrl = '';
+    ov.querySelector('#sub-dare')?.addEventListener('click', async (e) => {
+      const b = e.currentTarget as HTMLButtonElement;
+      if (dareUrl) {
+        this.platform.openUrl?.(dareUrl);
+        return;
+      }
+      b.disabled = true;
       try {
-        const msg = await this.platform.challenge!(
-          `Beat my ${r.score} on ${challengeLabel(ch)}`,
-          `I drew a coaster that scored ${r.score}/100 for ${r.cost} coins. Can you beat it?`,
-          by ? encodeDare({ by, score: r.score, park: ch.id }) : ''
-        );
-        if (msg) this.toast(msg, 'good', 3000);
+        const out = await this.platform.challenge!(ch.id, `Beat my ${r.score}/100 on ${challengeLabel(ch)} in Coaster Club: Draw.`);
+        if (out.message) this.toast(out.message, 'good', 3200);
+        if (out.url && this.platform.openUrl) {
+          dareUrl = out.url;
+          b.textContent = 'Open my challenge';
+        }
       } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') return; // share sheet closed
-        this.toast(err instanceof Error ? err.message : 'Could not open sharing.', 'bad');
+        if (err instanceof Error && err.name === 'AbortError') return;
+        this.toast(err instanceof Error ? err.message : 'Could not post the challenge.', 'bad', 3500);
+      } finally {
+        b.disabled = false;
       }
     });
     ov.querySelector('#sub-make')?.addEventListener('click', () => this.openEditor());
@@ -1557,10 +1743,6 @@ export class App {
       .catch(() => undefined);
   }
 
-  private boardFoot(lb: LeaderboardResponse | null): string {
-    if (!lb?.players) return '';
-    return `${lb.players} builder${lb.players === 1 ? '' : 's'} today · tap a ride to watch it`;
-  }
 
   // ---------- Leaderboard & replays ----------
   private async showLeaderboard() {
@@ -1572,7 +1754,7 @@ export class App {
         <div class="dk"><span>${esc(challengeLabel(this.ch))}</span><i></i></div>
         <h2>Today’s best rides</h2>
         <div class="mini-board" id="board-list">${this.boardRows(this.board, 10)}</div>
-        <p class="board-foot" id="board-foot">${this.boardFoot(this.board)}</p>
+        <p class="board-foot" id="board-foot"></p>
       </div>`, 'results-ov');
     ov.querySelector('#board-close')?.addEventListener('click', () => {
       this.closeOverlay();
@@ -1588,7 +1770,7 @@ export class App {
         const lb = await this.refreshBoard();
         if (!ov.contains(list)) return;
         list.innerHTML = this.boardRows(lb, 10);
-        foot.innerHTML = this.boardFoot(lb);
+        foot.textContent = '';
         this.bindRows(list);
       } catch (e) {
         if (!ov.contains(list)) return;

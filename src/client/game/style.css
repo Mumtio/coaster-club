@@ -237,11 +237,13 @@ li.pending { color: var(--muted); }
 .dk { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 11.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: var(--rust); text-align: left; }
 .dk span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk i { flex: 1; height: 1px; min-width: 20px; background: linear-gradient(90deg, #ecc9a4, rgba(236, 201, 164, 0)); }
-.done-head { display: flex; align-items: baseline; justify-content: center; gap: 6px; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
+/* Score and coins on one centre line; "/100" sits on the score's baseline. */
+.done-head { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
+.done-head .sc { display: inline-flex; align-items: baseline; gap: 3px; }
 .done-head b { font-size: 54px; font-weight: 900; letter-spacing: -0.04em; line-height: 1; color: var(--rust); }
 .done-head small { font-size: 18px; font-weight: 800; color: var(--ink-2); }
-.done-head .sep { margin: 0 6px; font-size: 22px; color: #dcb48c; align-self: center; }
-.done-head .cost { display: inline-flex; align-items: center; gap: 5px; font-size: 22px; font-weight: 800; color: var(--ink-2); align-self: center; }
+.done-head .sep { width: 5px; height: 5px; border-radius: 50%; background: #dcb48c; }
+.done-head .cost { display: inline-flex; align-items: center; gap: 6px; font-size: 22px; font-weight: 800; line-height: 1; color: var(--ink-2); }
 .done-head .cost svg { width: 20px; height: 20px; }
 .done-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 0 0 12px; min-height: 26px; }
 .pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 11px; border-radius: 999px; font-size: 13px; font-weight: 700; line-height: 1.5; background: #fff; border: 1px solid #ecdfcb; color: var(--ink-2); }
@@ -507,3 +509,19 @@ a.btn { text-decoration: none; }
 @media (max-width: 480px) { .tool { min-width: 0; flex: 1; padding: 6px 4px 5px; font-size: 11px; } .tools { flex: 1; gap: 4px; } }
 .app[data-phase="editor"] .coins, .app[data-phase="editor"] .riders { display: none; }
 @media (max-width: 480px) { .ed { padding: 12px; gap: 10px; } .ed-head .ed-name { flex-basis: 100%; max-width: none; } .ed-actions { width: 100%; } .ed-actions .btn { flex: 1; } }
+
+/* First-game guide: one glowing step at a time */
+.guide { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.g-ring { position: absolute; left: 0; top: 0; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; border: 4px solid #ffe38f; box-shadow: 0 0 0 2px rgba(23, 51, 45, 0.45), 0 0 22px 7px rgba(255, 205, 80, 0.9), inset 0 0 14px rgba(255, 220, 120, 0.7); animation: gpulse 1.2s ease-in-out infinite; }
+@keyframes gpulse { 0%, 100% { scale: 1; opacity: 1; } 50% { scale: 1.3; opacity: 0.7; } }
+.g-dot { position: absolute; left: 0; top: 0; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: radial-gradient(circle, #fff 0 30%, #ffe08a 55%, rgba(255, 224, 138, 0) 72%); box-shadow: 0 0 14px 6px rgba(255, 210, 90, 0.7); }
+.g-dot.t1 { opacity: 0.55; scale: 0.8; }
+.g-dot.t2 { opacity: 0.35; scale: 0.65; }
+.g-dot.t3 { opacity: 0.2; scale: 0.5; }
+.g-tip { position: absolute; left: 0; top: 0; translate: -50% 0; display: flex; align-items: center; gap: 8px; padding: 7px 7px 7px 15px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 15px; font-weight: 750; white-space: nowrap; box-shadow: 0 0 0 2px rgba(255, 224, 138, 0.9), 0 8px 22px rgba(0, 0, 0, 0.22); pointer-events: auto; animation: gbob 1.6s ease-in-out infinite; }
+.g-tip button { width: 24px; height: 24px; border: 0; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.14); color: #fff; padding: 0; }
+.g-tip button svg { width: 12px; height: 12px; }
+@keyframes gbob { 50% { margin-top: -5px; } }
+.guide-pulse { position: relative; animation: gbtn 1.2s ease-in-out infinite; }
+@keyframes gbtn { 50% { box-shadow: 0 0 0 5px rgba(255, 214, 102, 0.6), 0 0 26px 8px rgba(255, 214, 102, 0.65); } }
+@media (prefers-reduced-motion: reduce) { .g-ring, .g-tip, .guide-pulse { animation: none; } }
