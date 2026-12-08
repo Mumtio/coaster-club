@@ -1,4 +1,5 @@
-import type { Challenge, RideStats } from './core/types';
+import type { Challenge } from './core/types';
+import type { DrawStats } from './core/drawSim';
 
 export type LeaderEntry = {
   rank: number;
@@ -18,7 +19,7 @@ export type OfficialResult = {
   riderScores: number[];
   cost: number;
   route: string;
-  stats: RideStats;
+  stats: DrawStats;
   submittedAt: number;
   rank: number | null;
   /** Total ranked players for this challenge. */

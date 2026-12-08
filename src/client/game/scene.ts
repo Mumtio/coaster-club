@@ -13,7 +13,10 @@ import { World, type Quality } from './world';
 import { PIECE_COLORS, TILE, HILL, TrainPath, buildTileMesh, cellCenter, displayTiles, ghostMaterial, LEVEL, BASE } from './track';
 import { badgeTexture } from './textures';
 import { Train } from './train';
-import { PHYS, RideSim, type Failure, type HazardFail, type RideEvent } from '../../shared/core/physics';
+import { PHYS, RideSim, type Failure, type HazardFail, type RideEvent, type SimOptions } from '../../shared/core/physics';
+import type { Orb, PieceType } from '../../shared/core/types';
+import { orbWorld, toWorld, WORLD, type DrawPath, type DrawPoint } from '../../shared/core/draw';
+import { buildDrawMesh } from './drawMesh';
 
 export type MarkerState = {
   hover?: { x: number; y: number } | null;
@@ -82,7 +85,7 @@ export class GameScene {
   private path: TrainPath | null = null;
   train: Train | null = null;
   private ride: {
-    tiles: TileTrace[];
+    types: PieceType[];
     sim: RideSim;
     s: number;
     end: number;
@@ -396,6 +399,131 @@ export class GameScene {
     return { x: ((p.x + 1) / 2) * w, y: ((1 - p.y) / 2) * h, visible: p.z < 1 && p.z > -1 };
   }
 
+  // ---------- Drawn track ----------
+  private drawGroup = new THREE.Group();
+  private drawMesh: THREE.Group | null = null;
+  private orbMeshes: { core: THREE.Mesh; halo: THREE.Mesh; lit: boolean }[] = [];
+  private handleGroup = new THREE.Group();
+
+  /** Replace the drawn steel (null clears it). */
+  setDrawTrack(path: DrawPath | null, preview = false) {
+    if (!this.drawGroup.parent) this.scene.add(this.drawGroup, this.handleGroup);
+    if (this.drawMesh) {
+      this.drawGroup.remove(this.drawMesh);
+      this.drawMesh.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+      this.drawMesh = null;
+    }
+    if (!path) return;
+    this.drawMesh = buildDrawMesh(this.ch, path, preview ? ghostMaterial(0x7cc4ff) : undefined);
+    this.drawGroup.add(this.drawMesh);
+  }
+
+  /** Checkpoint orbs: glowing spheres on a thin stalk; lit once the train passes. */
+  setOrbs(orbs: Orb[]) {
+    if (!this.drawGroup.parent) this.scene.add(this.drawGroup, this.handleGroup);
+    for (const o of this.orbMeshes) {
+      this.drawGroup.remove(o.core, o.halo);
+      o.core.geometry.dispose();
+      o.halo.geometry.dispose();
+    }
+    this.orbMeshes = [];
+    for (const o of orbs) {
+      const w = orbWorld(this.ch, o);
+      const core = new THREE.Mesh(new THREE.SphereGeometry(0.22, 20, 14), new THREE.MeshStandardMaterial({ color: 0xffd866, emissive: 0xffb020, emissiveIntensity: 0.9, roughness: 0.3 }));
+      core.position.set(w.x, w.y, w.z);
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(WORLD.TILE * 0.42, 0.035, 8, 40), new THREE.MeshBasicMaterial({ color: 0xffd866, transparent: true, opacity: 0.75, depthWrite: false }));
+      halo.position.copy(core.position);
+      const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, Math.max(0.01, w.y), 6), new THREE.MeshBasicMaterial({ color: 0xffd866, transparent: true, opacity: 0.35 }));
+      stalk.position.set(0, -w.y / 2, 0);
+      core.add(stalk);
+      this.drawGroup.add(core, halo);
+      this.orbMeshes.push({ core, halo, lit: false });
+    }
+  }
+
+  /** Mark orbs passed (true) or waiting (false). */
+  setOrbsHit(hit: boolean[]) {
+    this.orbMeshes.forEach((o, i) => {
+      const lit = !!hit[i];
+      if (o.lit === lit) return;
+      o.lit = lit;
+      const c = lit ? 0x5fe08f : 0xffd866;
+      (o.core.material as THREE.MeshStandardMaterial).color.setHex(c);
+      (o.core.material as THREE.MeshStandardMaterial).emissive.setHex(lit ? 0x2fa860 : 0xffb020);
+      (o.halo.material as THREE.MeshBasicMaterial).color.setHex(c);
+    });
+  }
+
+  /** Drag handles on the drawn points; the selected one is larger, with a height stalk. */
+  setHandles(pts: DrawPoint[], selected: number) {
+    while (this.handleGroup.children.length) {
+      const c = this.handleGroup.children.pop()!;
+      c.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.geometry.dispose();
+      });
+    }
+    pts.forEach((p, i) => {
+      const w = toWorld(this.ch, p);
+      const sel = i === selected;
+      const m = new THREE.Mesh(new THREE.SphereGeometry(sel ? 0.2 : 0.12, 14, 10), new THREE.MeshBasicMaterial({ color: sel ? 0xffffff : 0x9fd3ff, depthTest: false, transparent: true, opacity: sel ? 1 : 0.85 }));
+      m.renderOrder = 5;
+      m.position.set(w.x, w.y + 0.12, w.z);
+      this.handleGroup.add(m);
+      if (sel) {
+        const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, Math.max(0.01, w.y), 6), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthTest: false }));
+        stalk.renderOrder = 5;
+        stalk.position.set(w.x, w.y / 2, w.z);
+        this.handleGroup.add(stalk);
+      }
+    });
+  }
+
+  /** Where a screen point meets the horizontal plane at height level h, in park cells. */
+  pickDraw(clientX: number, clientY: number, h = 0): { x: number; z: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.ortho);
+    this.plane.constant = -(WORLD.BASE + WORLD.LEVEL * h);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.plane, hit)) return null;
+    return { x: hit.x / TILE + (this.ch.terrain.width - 1) / 2, z: hit.z / TILE + (this.ch.terrain.height - 1) / 2 };
+  }
+
+  /** Screen position of a drawn point. */
+  drawToScreen(p: DrawPoint) {
+    const w = toWorld(this.ch, p);
+    return this.toScreen(new THREE.Vector3(w.x, w.y, w.z));
+  }
+
+  /** Ride a drawn circuit with the shared simulation setup. */
+  startDrawRide(path: DrawPath, opts: SimOptions, riders: Challenge['riders'], cb: RideCallbacks, view: 'park' | 'train', slowAt?: number) {
+    this.stopRide();
+    this.path = TrainPath.fromDraw(path);
+    this.train = new Train(riders);
+    this.scene.add(this.train.group);
+    const start = opts.start ?? TILE * 0.78;
+    const sim = new RideSim(path, path.types, opts);
+    this.ride = { types: path.types, sim, s: start, end: path.length + start, lastTile: -1, cb, clackT: 0, t: 0, done: false, slowAt, shake: 0, crashCam: null, hold: 0 };
+    this.rideView = view;
+    this.camMode = view === 'train' ? 'ride-train' : 'ride-park';
+    this.controls.enabled = view === 'park';
+    this.setBuildMode(false);
+    this.handleGroup.visible = false;
+    this.train.place(this.path, start, 0, 0);
+    if (view === 'train') this.placeChase(true);
+  }
+
+  /** The orbs the current ride has passed. */
+  get rideOrbs(): boolean[] {
+    return this.ride?.sim.orbHit ?? [];
+  }
+
+  showHandles(on: boolean) {
+    this.handleGroup.visible = on;
+  }
+
   // ---------- Ride ----------
   startRide(tiles: TileTrace[], riders: Challenge['riders'], cb: RideCallbacks, view: 'park' | 'train', opts: RideOptions = {}) {
     this.stopRide();
@@ -405,7 +533,7 @@ export class GameScene {
     const start = TILE * 0.78;
     const closed = opts.closed ?? true;
     const sim = new RideSim(this.path, tiles.map((t) => t.type), { closed, start, ground: (x, z) => this.groundAt(x, z), ...(opts.hazard ? { hazard: opts.hazard } : {}) });
-    this.ride = { tiles, sim, s: start, end: this.path.length + start, lastTile: -1, cb, clackT: 0, t: 0, done: false, slowAt: opts.slowAt, shake: 0, crashCam: null, hold: 0 };
+    this.ride = { types: tiles.map((t) => t.type), sim, s: start, end: this.path.length + start, lastTile: -1, cb, clackT: 0, t: 0, done: false, slowAt: opts.slowAt, shake: 0, crashCam: null, hold: 0 };
     this.rideView = view;
     this.camMode = view === 'train' ? 'ride-train' : 'ride-park';
     this.controls.enabled = view === 'park';
@@ -443,7 +571,7 @@ export class GameScene {
     const r = this.ride;
     let guard = 0;
     while (!r.sim.done && guard++ < 120 * 120) r.sim.step();
-    const last = r.sim.failure ? Math.min(r.tiles.length - 1, r.sim.failure.tile) : r.tiles.length - 1;
+    const last = r.sim.failure ? Math.min(r.types.length - 1, r.sim.failure.tile) : r.types.length - 1;
     for (let i = r.lastTile + 1; i <= last; i++) r.cb.onTile(i);
     r.lastTile = last;
     this.syncTrain();
@@ -540,7 +668,7 @@ export class GameScene {
     eye.addScaledVector(side, this.povLean.x * 0.12).addScaledVector(up, this.povLean.y * 0.15);
 
     // Vibration: smooth multi-frequency noise scaled by speed, plus chain clatter on the lift.
-    const lift = r.tiles[this.path.tileAt(r.s)]?.type === 'lift';
+    const lift = r.types[this.path.tileAt(r.s)] === 'lift';
     const amp = Math.min(1, v / 22) * 0.012 + (lift ? 0.004 : 0) + r.shake * 0.5;
     const n = (f: number, p: number) => Math.sin(t * f + p) * 0.6 + Math.sin(t * f * 2.7 + p * 1.9) * 0.4;
     const clatter = lift ? (Math.sin(t * 38) > 0.6 ? 0.003 : 0) : 0;
@@ -590,7 +718,7 @@ export class GameScene {
     this.syncTrain();
     if (r.sim.phase === 'track') {
       const ti = this.path.tileAt(r.s);
-      const tile = r.tiles[ti];
+      const tile = { type: r.types[ti] };
       if (r.s < r.end - TILE * 0.5 && ti > r.lastTile) {
         for (let i = r.lastTile + 1; i <= ti; i++) r.cb.onTile(i);
         r.lastTile = ti;
@@ -635,6 +763,12 @@ export class GameScene {
       if (!m.pulse) continue;
       const mat = m.mesh.material as THREE.MeshBasicMaterial;
       mat.opacity = (m.mesh.userData.baseOpacity as number) * (0.6 + 0.4 * Math.sin(t * 4 * m.pulse));
+    }
+    for (const o of this.orbMeshes) {
+      o.halo.rotation.y = t * 0.8;
+      o.halo.rotation.x = Math.PI / 2 + Math.sin(t * 1.3) * 0.25;
+      const k = o.lit ? 1 : 1 + Math.sin(t * 3) * 0.08;
+      o.core.scale.setScalar(k);
     }
     this.stepRide(dt);
     if (this.camMode === 'ride-train') this.placeChase();

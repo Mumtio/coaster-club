@@ -188,7 +188,7 @@ export function ghostMaterial(color: number): THREE.MeshStandardMaterial {
 
 const GAUGE = 0.17;
 
-function tube(points: THREE.Vector3[], radius: number, closed = false) {
+export function tube(points: THREE.Vector3[], radius: number, closed = false) {
   const curve = new THREE.CatmullRomCurve3(points, closed, 'centripetal');
   return new THREE.TubeGeometry(curve, Math.max(4, points.length * 2), radius, 6, closed);
 }
@@ -365,6 +365,18 @@ export class TrainPath {
       }
     });
     this.length = this.cum[this.cum.length - 1] ?? 0;
+  }
+
+  /** A train path over a drawn track's samples. */
+  static fromDraw(d: { pts: { x: number; y: number; z: number }[]; ups: { x: number; y: number; z: number }[]; cum: number[]; tileAtSample: number[]; tileStart: number[]; length: number }): TrainPath {
+    const p = new TrainPath(null as unknown as Challenge, []);
+    p.pts = d.pts.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+    p.ups = d.ups.map((v) => new THREE.Vector3(v.x, v.y, v.z));
+    p.cum = [...d.cum];
+    p.tileAtSample = [...d.tileAtSample];
+    p.tileStart = [...d.tileStart];
+    p.length = d.length;
+    return p;
   }
 
   /** Position, tangent and up at arc length s (wraps around the circuit). */

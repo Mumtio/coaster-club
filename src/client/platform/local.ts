@@ -2,12 +2,12 @@
 // Daily challenge by UTC date, drafts/results/streak in localStorage.
 import { decodePark } from '../../shared/core/custom';
 import { challengeForDay, dayNumberFor, publicChallenge, utcDateString, challengeById, DRAW_CHALLENGES as CHALLENGES } from '../../shared/core/challenges';
-import { decodeRoute } from '../../shared/core/codec';
-import { evaluate } from '../../shared/core/engine';
+import { decodeDraw } from '../../shared/core/draw';
+import { simulateDraw } from '../../shared/core/drawSim';
 import type { InitResponse, LeaderEntry, OfficialResult } from '../../shared/api';
 import type { Platform } from './types';
 
-const LS = 'coasterclub:v1:';
+const LS = 'coasterclubdraw:v1:';
 const get = <T>(k: string, fallback: T): T => {
   try {
     const v = localStorage.getItem(LS + k);
@@ -63,18 +63,18 @@ export function createLocalPlatform(): Platform {
         leaderboard: official ? [toEntry(official, 'You')] : [],
         players: official ? 1 : 0,
         nextAt: Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate()) + DAY,
-        community: 'r/CoasterClub',
+        community: 'r/Coasterclubdraw',
       };
     },
     async submit(challengeId, route) {
       const ch = byId(challengeId);
-      const r = decodeRoute(route);
-      if (!ch || !r) return { type: 'submit', ok: false, message: 'Unknown challenge or route.' };
+      const pts = decodeDraw(route);
+      if (!ch || !pts) return { type: 'submit', ok: false, message: 'Unknown park or track.' };
       const existing = get<OfficialResult | null>(`result:${ch.id}`, null);
       const streak = get<{ last: string; n: number; best: number }>('streak', { last: '', n: 0, best: 0 });
       if (existing) return { type: 'submit', ok: true, result: existing, alreadySubmitted: true, streak: streak.n, bestStreak: streak.best };
-      const ev = evaluate(ch, r);
-      if (!ev.valid) return { type: 'submit', ok: false, message: ev.error?.message ?? 'Invalid route.' };
+      const ev = simulateDraw(ch, pts);
+      if (!ev.ok) return { type: 'submit', ok: false, message: ev.message };
       const result: OfficialResult = {
         challengeId: ch.id,
         score: ev.score,

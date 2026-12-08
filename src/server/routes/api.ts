@@ -15,8 +15,8 @@ import type {
   SubmitResponse,
 } from '../../shared/api';
 import { CHALLENGES, challengeById, challengeForDay, challengeLabel, dayNumberFor, publicChallenge, utcDateString } from '../../shared/core/challenges';
-import { decodeRoute, encodeRoute } from '../../shared/core/codec';
-import { evaluate } from '../../shared/core/engine';
+import { decodeDraw, encodeDraw } from '../../shared/core/draw';
+import { simulateDraw } from '../../shared/core/drawSim';
 import { RULES_VERSION } from '../../shared/core/types';
 import { createDailyPost, ensureParkPost, postInfo, postUrl } from '../core/post';
 import { decodePark } from '../../shared/core/custom';
@@ -142,9 +142,9 @@ api.post('/draft', async (c) => {
   const user = await currentUser();
   if (!postId || !user) return c.json({ ok: false }, 200);
   const body = await c.req.json<DraftRequest>().catch(() => null);
-  const route = body ? decodeRoute(body.route) : null;
-  if (!route) return c.json({ ok: false }, 400);
-  await redis.set(keys.draft(postId, user), encodeRoute(route), { expiration: new Date(Date.now() + 14 * DAY) });
+  const pts = body ? decodeDraw(body.route) : null;
+  if (!pts) return c.json({ ok: false }, 400);
+  await redis.set(keys.draft(postId, user), encodeDraw(pts), { expiration: new Date(Date.now() + 14 * DAY) });
   return c.json({ ok: true });
 });
 
@@ -178,11 +178,11 @@ api.post('/submit', async (c) => {
     return c.json<SubmitResponse>({ type: 'submit', ok: true, result: existing, alreadySubmitted: true, streak: s.n, bestStreak: s.best });
   }
 
-  const route = decodeRoute(body.route, ch.terrain.width * ch.terrain.height);
-  if (!route) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Route could not be read.' }, 400);
-  // Never trust the client: re-validate and re-score on the server.
-  const ev = evaluate(ch, route);
-  if (!ev.valid) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: ev.error?.message ?? 'Invalid route.' }, 400);
+  const pts = decodeDraw(body.route);
+  if (!pts) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: 'Track could not be read.' }, 400);
+  // Never trust the client: re-run the ride on the server.
+  const ev = simulateDraw(ch, pts);
+  if (!ev.ok) return c.json<SubmitResponse>({ type: 'submit', ok: false, message: ev.message }, 400);
 
   const now = Date.now();
   const result: OfficialResult = {
@@ -191,7 +191,7 @@ api.post('/submit', async (c) => {
     minRider: ev.minRider,
     riderScores: ev.riders.map((r) => r.score),
     cost: ev.stats.cost,
-    route: encodeRoute(route),
+    route: encodeDraw(pts),
     stats: ev.stats,
     submittedAt: now,
     rank: null,

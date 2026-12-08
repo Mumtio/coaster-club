@@ -433,3 +433,16 @@ a.btn { text-decoration: none; }
   .results .rwishes { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
   .results .big-score { font-size: 44px; }
 }
+
+/* ---------- Draw mode ---------- */
+.draw-info { align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.orb-count, .draw-state { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--paper); border: 1px solid var(--line); font-size: 15px; white-space: nowrap; }
+.orb-count i, .orb-chip i, .tele .orbs i { width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff6c9, #ffd866 45%, #e0a91e); box-shadow: 0 0 0 2px rgba(255, 216, 102, 0.35); display: inline-block; }
+.orb-count.all { background: #e6f7ec; border-color: #9fdcb5; }
+.orb-count.all i { background: radial-gradient(circle at 35% 35%, #e9fff0, #5fe08f 50%, #2fa860); box-shadow: 0 0 0 2px rgba(95, 224, 143, 0.35); }
+.draw-state { color: var(--ink); opacity: 0.7; font-size: 13px; }
+.draw-state.ok { opacity: 1; color: #2f7a4f; }
+.draw-state svg { width: 14px; height: 14px; }
+.tele .orbs { display: inline-flex; align-items: center; gap: 6px; }
+.test:not(.ready) { opacity: 0.55; }
+.test.ready { animation: pulse 1.4s ease 2; }

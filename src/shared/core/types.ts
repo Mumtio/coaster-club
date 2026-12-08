@@ -1,7 +1,7 @@
 // Coaster Club — shared, deterministic game model.
 // Pure data + pure functions only. Used by the browser and by the server.
 
-export const RULES_VERSION = 2;
+export const RULES_VERSION = 3;
 
 /** 0 = north (−y), 1 = east (+x), 2 = south (+y), 3 = west (−x). */
 export type Dir = 0 | 1 | 2 | 3;
